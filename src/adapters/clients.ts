@@ -639,6 +639,30 @@ export function getAllClientAdapters(): ClientAdapter[] {
       mcpConfigPath: () => join(home(), ".gemini", "settings.json"),
       ruleFilePath: () => join(home(), ".gemini", "GEMINI.md"),
       skillDirs: () => [join(home(), ".gemini", "skills")]
+    }),
+    createJsonMcpAdapter({
+      id: "trae",
+      displayName: "Trae IDE",
+      detectPaths: () => [join(home(), ".trae")],
+      mcpConfigPath: () => join(home(), ".trae", "mcp.json"),
+      ruleFilePath: () => join(home(), ".trae", "rules", "skill-palace.md"),
+      skillDirs: () => [join(home(), ".trae", "skills")]
+    }),
+    createJsonMcpAdapter({
+      id: "cline",
+      displayName: "Cline",
+      detectPaths: () => [join(home(), ".cline")],
+      mcpConfigPath: () => join(home(), ".cline", "mcp_settings.json"),
+      ruleFilePath: () => join(home(), ".cline", "rules", "skill-palace.md"),
+      skillDirs: () => [join(home(), ".cline", "skills")]
+    }),
+    createJsonMcpAdapter({
+      id: "roo-code",
+      displayName: "Roo Code",
+      detectPaths: () => [join(home(), ".roo")],
+      mcpConfigPath: () => join(home(), ".roo", "mcp.json"),
+      ruleFilePath: () => join(home(), ".roo", "rules", "skill-palace.md"),
+      skillDirs: () => [join(home(), ".roo", "skills")]
     })
   ];
 }

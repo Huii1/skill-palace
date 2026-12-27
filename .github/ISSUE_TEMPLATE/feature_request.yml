@@ -1,0 +1,33 @@
+name: 💡 Feature Request / 功能许愿池
+description: 想要支持新客户端、新宫殿建筑风格或新玩法？直接告诉我们！
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢支持 **SkillPalace**！如果你是从抖音/社区过来的开发者，欢迎直接用中文描述你想要的新功能 👇
+  - type: dropdown
+    id: category
+    attributes:
+      label: 功能类别 / Category
+      options:
+        - 新增 AI 客户端适配 (如 Cherry Studio / Augment / Zed 等)
+        - 记忆宫殿工作台 UI / 新建筑风格
+        - 神经反射钩子 / 检索精度优化
+        - GitHub 自我进化 (Scout / Evolve)
+        - 其他绝妙点子
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 你希望实现什么功能？
+      placeholder: 例如：希望原生支持 XXX 客户端的自动扫描与一键归档...
+    validations:
+      required: true
+  - type: input
+    id: clients
+    attributes:
+      label: 你平时主力使用哪些 AI 工具？（选填）
+      placeholder: Claude Code / Cursor / Trae / Antigravity / Codex ...

@@ -758,6 +758,7 @@ export function renderPalaceUiHtml(): string {
       </div>
       <button class="btn" onclick="runScan()">重新扫描</button>
       <button class="btn" onclick="showDoctor()">🩺 宫殿体检</button>
+      <button class="btn" onclick="showMcpSnippet()">📋 通用配置</button>
       <button class="btn" onclick="previewApply()">生效预览</button>
       <button class="btn signal" onclick="showBackups()">快照回滚</button>
     </div>
@@ -1444,10 +1445,10 @@ export function renderPalaceUiHtml(): string {
 
     function renderScoutTab(box) {
       box.innerHTML =
-        '<h3 style="margin:0 0 8px;font-family:var(--font-display);font-size:17px;">🧬 GitHub 全网进化侦察兵（自我迭代宫殿）</h3>' +
-        '<div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;">实时检索 GitHub 高星 MCP Server 与 Agent Skills，对比本地记忆宫殿空缺，支持一键将 Skill 仓库收入冷库并自动归房。</div>' +
+        '<h3 style="margin:0 0 8px;font-family:var(--font-display);font-size:17px;">🧬 GitHub 全网进化侦察兵（Skill + MCP 双栖迭代）</h3>' +
+        '<div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;">实时检索 GitHub 高星 MCP Server 与 Agent Skills（自动复用 gh CLI / GITHUB_TOKEN 避免限流），支持一键收入 Skill 或一键解析登记冷库 MCP（0 启动 Token）。</div>' +
         '<div class="filter-row">' +
-          '<input id="scoutInput" class="input" placeholder="例如：飞书多维表格 / Blender 3D / Playwright / 西门子 PLC..." />' +
+          '<input id="scoutInput" class="input" placeholder="例如：Playwright / 飞书 / Blender 3D / Supabase / 西门子 PLC..." onkeydown="if(event.key===\\'Enter\\')runScoutSearch()" />' +
           '<button class="btn solid" onclick="runScoutSearch()">全网侦察</button>' +
         "</div>" +
         '<div id="scoutResults" style="margin-top:10px;"></div>';
@@ -1460,7 +1461,13 @@ export function renderPalaceUiHtml(): string {
       box.innerHTML = '<div style="font-size:12.5px;color:var(--ink-muted);">正在并发检索 GitHub 高星 Skill 与 MCP 仓库...</div>';
       try {
         const rep = await api("/api/scout?q=" + encodeURIComponent(q));
-        let html = '<div class="mnemonic-plaque"><div class="mnemonic-head"><span>🧬 进化建议（搜索词：' + esc(rep.searchKeywords) + '）</span></div><div class="mnemonic-text">' + esc(rep.evolutionAdvice) + "</div></div>";
+        const authLabel = rep.authMode === "gh-cli" ? "🔐 gh 已认证(5000次/时)" : rep.authMode === "env-token" ? "🔐 Token 已认证" : "🌐 匿名模式(限流10次/分)";
+        let html =
+          '<div class="mnemonic-plaque">' +
+            '<div class="mnemonic-head"><span>🧬 进化建议（搜索词：' + esc(rep.searchKeywords) + '）</span><span class="tag">' + authLabel + (rep.cached ? " · 缓存命中" : "") + "</span></div>" +
+            '<div class="mnemonic-text">' + esc(rep.evolutionAdvice) + "</div>" +
+            (rep.warning ? '<div style="margin-top:6px;font-size:11.5px;color:var(--signal);">⚠️ ' + esc(rep.warning) + "</div>" : "") +
+          "</div>";
         if (rep.githubCandidates.length === 0) {
           html += '<div style="font-size:12.5px;color:var(--ink-muted);">未检索到高星候选仓库。</div>';
         } else {
@@ -1472,9 +1479,11 @@ export function renderPalaceUiHtml(): string {
                     '<div class="cap-title-group"><span class="kind-stamp ' + c.kind + '">' + c.kind.toUpperCase() + '</span><a href="' + esc(c.url) + '" target="_blank" style="color:var(--ink);font-weight:700;text-decoration:none;">' + esc(c.fullName) + "</a></div>" +
                     '<div class="cap-actions">' +
                       '<span class="tag">★ ' + c.stars + "</span>" +
-                      (c.kind === "skill" && !c.alreadyInPalace
-                        ? '<button class="mini-btn active-pin" onclick="evolveRepo(\\'' + esc(c.fullName) + '\\', \\'' + esc(c.suggestedRoom) + '\\')">收入宫殿</button>'
-                        : '<span class="tag">' + (c.alreadyInPalace ? "已拥有" : c.suggestedRoom) + "</span>") +
+                      (c.alreadyInPalace
+                        ? '<span class="tag">已拥有</span>'
+                        : c.kind === "skill"
+                          ? '<button class="mini-btn active-pin" onclick="evolveRepo(\\'' + esc(c.fullName) + '\\', \\'' + esc(c.suggestedRoom) + '\\', \\'skill\\')">收入宫殿</button>'
+                          : '<button class="mini-btn" onclick="evolveRepo(\\'' + esc(c.fullName) + '\\', \\'' + esc(c.suggestedRoom) + '\\', \\'mcp\\')">接入冷库MCP</button>') +
                     "</div>" +
                   "</div>" +
                   '<div class="cap-desc">' + esc(c.description || "(无简介)") + "</div>" +
@@ -1488,11 +1497,16 @@ export function renderPalaceUiHtml(): string {
       }
     }
 
-    async function evolveRepo(repo, room) {
-      showToast("正在克隆并自动归房：" + repo + "...");
+    async function evolveRepo(repo, room, mode) {
+      const label = mode === "mcp" ? "解析并接入冷库 MCP" : "克隆并自动归房 Skill";
+      showToast("正在" + label + "：" + repo + "...");
       try {
-        const res = await api("/api/evolve", { method: "POST", body: JSON.stringify({ repo, room }) });
-        showToast("进化成功！已收入 " + res.importedSkills.length + " 个 Skill");
+        const res = await api("/api/evolve", { method: "POST", body: JSON.stringify({ repo, room, mode }) });
+        if (res.registeredMcp) {
+          showToast("🎉 已接入冷库 MCP：" + res.registeredMcp.id + " → " + res.registeredMcp.room);
+        } else {
+          showToast("🎉 进化成功！已收入 " + res.importedSkills.length + " 个 Skill");
+        }
         await loadData(true);
       } catch (err) {
         showToast("收入失败：" + err.message);
@@ -1803,18 +1817,95 @@ export function renderPalaceUiHtml(): string {
       await loadData(true);
     }
 
+    async function showMcpSnippet() {
+      const snippet = await api("/api/mcp-snippet");
+      const jsonText = JSON.stringify(snippet, null, 2);
+      openModal(
+        "📋 通用 MCP 客户端接入配置（支持 Cherry Studio / Zed / Trae / 任意 MCP 客户端）",
+        '<div style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+          '<span style="font-size:12.5px;color:var(--ink-muted);">直接复制下方 JSON 粘贴进客户端的 MCP 配置，即可挂载 SkillPalace 统一网关：</span>' +
+          '<button class="btn solid" onclick="copyTextToClipboard(document.getElementById(\\'mcpSnippetPre\\').textContent)">一键复制</button>' +
+        "</div>" +
+        '<pre class="code-view" id="mcpSnippetPre">' + esc(jsonText) + "</pre>"
+      );
+    }
+
+    async function copyTextToClipboard(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("✅ 已复制到剪贴板！");
+      } catch {
+        showToast("请手动全选复制上方代码框");
+      }
+    }
+
     async function previewApply() {
       const report = await api("/api/apply-preview", { method: "POST" });
-      openModal("🧪 Apply Dry-Run 预览（不修改任何真实文件）", '<pre class="code-view">' + esc(JSON.stringify(report, null, 2)) + "</pre>");
+      const clientsHtml = (report.clientPreviews || [])
+        .map(
+          (p) =>
+            '<div class="cap-row">' +
+              '<strong>' + esc(p.client) + '</strong> · 新增网关: ' + esc((p.mcpsAdded || []).join(", ") || "已挂载") +
+              ' · 归档休眠 MCP: ' + (p.mcpsPruned || []).length + ' · 保留热装: ' + (p.mcpsKeptPinned || []).length +
+            "</div>"
+        )
+        .join("");
+      openModal(
+        "🧪 生效预览（Dry-Run，尚未修改任何文件）",
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">' +
+          '<div style="font-size:13px;">预计将归档 <strong>' + (report.skillsToVault || []).length + '</strong> 个 Skill（保留 <strong>' + (report.skillsKeptPinned || []).length + '</strong> 个热装），预计每轮省 <strong>-' + report.audit.savedPercent + '%</strong> Token。</div>' +
+          '<button class="btn solid" onclick="confirmAndApply()">⚡ 备份并立即生效</button>' +
+        "</div>" +
+        clientsHtml +
+        '<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:12px;color:var(--ink-muted);">展开原始 JSON 预览</summary><pre class="code-view" style="margin-top:6px;">' + esc(JSON.stringify(report, null, 2)) + "</pre></details>"
+      );
+    }
+
+    async function confirmAndApply() {
+      if (!confirm("确认立即生效？系统会先自动创建带时间戳的完整无损备份快照，随时可一键回滚。")) return;
+      showToast("正在创建无损快照并同步各客户端...");
+      try {
+        const res = await api("/api/apply", { method: "POST", body: JSON.stringify({}) });
+        closeModal();
+        showToast("✅ 生效完成！已创建快照：" + (res.backupId || "OK"));
+        await loadData(true);
+      } catch (err) {
+        showToast("生效失败：" + err.message);
+      }
     }
 
     async function showBackups() {
       const data = await api("/api/backups");
       if (data.backups.length === 0) {
-        openModal("⏪ 快照与回滚", "尚未产生快照。执行 palace apply 后会自动生成带时间戳完整备份，随时可 palace restore 无损回滚。");
+        openModal("⏪ 快照与回滚", "尚未产生快照。执行生效后会自动生成带时间戳完整备份，随时可一键无损回滚。");
         return;
       }
-      openModal("⏪ 历史无损回滚快照", '<pre class="code-view">' + esc(JSON.stringify(data.backups, null, 2)) + "</pre>");
+      const listHtml = data.backups
+        .map(
+          (b) =>
+            '<div class="cap-row">' +
+              '<div class="cap-top">' +
+                '<div><strong>' + esc(b.id) + '</strong> <span class="tag">' + esc(b.reason || "backup") + '</span></div>' +
+                '<button class="mini-btn" onclick="restoreSnapshot(\\'' + esc(b.id) + '\\')">⏪ 一键回滚</button>' +
+              "</div>" +
+              '<div class="cap-desc">时间: ' + esc(b.createdAt) + ' · 备份条目: ' + (b.entries || []).length + ' · 客户端: ' + esc((b.clients || []).join(", ")) + "</div>" +
+            "</div>"
+        )
+        .join("");
+      openModal("⏪ 历史无损回滚快照（" + data.backups.length + " 份）", listHtml);
+    }
+
+    async function restoreSnapshot(backupId) {
+      if (!confirm("确定要无损回滚到快照 " + backupId + " 吗？所有配置和目录将按字节恢复。")) return;
+      showToast("正在无损回滚快照 " + backupId + "...");
+      try {
+        const res = await api("/api/restore", { method: "POST", body: JSON.stringify({ backupId }) });
+        closeModal();
+        showToast("✅ 已回滚：恢复 " + res.restoredFiles + " 个配置 / " + res.restoredSkills + " 个目录");
+        await loadData(true);
+      } catch (err) {
+        showToast("回滚失败：" + err.message);
+      }
     }
 
     loadData(false);

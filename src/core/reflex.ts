@@ -8,19 +8,20 @@ export interface ReflexDecision {
   room?: string;
   topHits: SearchHit[];
   message: string;
+  sanitizedPrompt?: string;
 }
 
 const CHITCHAT_RE =
-  /^(好的|好|行|嗯|收到|谢谢|感谢|明白|了解|继续|可以|没问题|ok|okay|yes|no|thanks|thx|hi|hello|你好|在吗|试试|看看)[！!。.,，\s]*$/i;
+  /^(好的|好|行|嗯|收到|谢谢|感谢|明白|了解|继续|可以|没问题|ok|okay|yes|no|thanks|thx|hi|hello|你好|在吗|试试|看看|卡住了吗|卡了吗|好了吗|完成了吗|怎么样了|视频呢|看不到|去睡觉了|晚安|早安|不错|可以的|挺好的)[！!？?。.,，\s]*$/i;
 
 const EXPLICIT_SCOUT_RE =
   /(找找?|搜一?搜|查一?查|推荐|有没有).{0,12}(更好的?|好用的?|现成的?|开源)?(插件|skill|mcp|工具|轮子)|(升级|迭代|扩充).{0,6}(宫殿|skill|mcp)|palace_scout/i;
 
 const ACTIONABLE_TECH_RE =
-  /(写|画|做|搭建|生成|开发|接入|集成|配置|调试|排查|分析|计算|选型|转换|爬取|剪辑|渲染|审图|排雷|逆向|测试|部署|自动化|build|create|generate|debug|integrate|automate|analyze)/i;
+  /(写|画|做|搭建|生成|开发|接入|集成|配置|调试|排查|分析|计算|选型|转换|爬取|剪辑|渲染|审图|排雷|逆向|测试|部署|自动化|设计|优化|build|create|generate|debug|integrate|automate|analyze|deploy)/i;
 
 const DOMAIN_SIGNAL_RE =
-  /(plc|博途|西门子|tia|s7|三菱|fx|codesys|mcgs|触摸屏|scada|上位机|原理图|强电|空开|变频|伺服|电机|modbus|opcua|股票|a股|基金|etf|持仓|排雷|财报|视频|口播|剪辑|字幕|remotion|hyperframes|小程序|微信|skyline|react|next|前端|ui|bigquery|gcp|spark|dbt|dataform|sql|postgres|supabase|逆向|漏洞|src|waf|bindiff|ig5|飞书|钉钉|blender|docker|k8s|kubernetes|playwright|notion|obsidian|jira|slack|figma|excel|pdf|ppt|cad|eplan)/i;
+  /(plc|博途|西门子|tia|s7|三菱|fx|codesys|mcgs|触摸屏|scada|上位机|原理图|强电|空开|变频|伺服|电机|modbus|opcua|股票|a股|基金|etf|持仓|排雷|财报|视频|口播|剪辑|字幕|remotion|hyperframes|小程序|微信小程序|skyline|react|next|前端|ui|bigquery|gcp|spark|dbt|dataform|sql|postgres|supabase|逆向|漏洞|src|waf|bindiff|ig5|飞书|钉钉|blender|docker|k8s|kubernetes|playwright|notion|obsidian|jira|slack|figma|linear|stripe|cloudflare|excel|pdf|ppt|cad|eplan)/i;
 
 const SPECIFIC_PLATFORM_CHECKS: Array<{ re: RegExp; matchWords: string[] }> = [
   { re: /飞书|feishu|lark/i, matchWords: ["feishu", "lark", "飞书"] },
@@ -30,8 +31,43 @@ const SPECIFIC_PLATFORM_CHECKS: Array<{ re: RegExp; matchWords: string[] }> = [
   { re: /notion/i, matchWords: ["notion"] },
   { re: /jira/i, matchWords: ["jira"] },
   { re: /slack/i, matchWords: ["slack"] },
-  { re: /figma/i, matchWords: ["figma"] }
+  { re: /figma/i, matchWords: ["figma"] },
+  { re: /obsidian/i, matchWords: ["obsidian"] },
+  { re: /linear/i, matchWords: ["linear"] },
+  { re: /stripe/i, matchWords: ["stripe"] },
+  { re: /cloudflare/i, matchWords: ["cloudflare"] },
+  { re: /playwright/i, matchWords: ["playwright"] },
+  { re: /supabase/i, matchWords: ["supabase"] }
 ];
+
+/**
+ * Strip non-intent noise (Windows/POSIX file paths, URLs, system XML blocks,
+ * fenced code blocks, hex hashes, wxid tokens) before semantic matching so
+ * pasting a path like `C:\Users\me\xwechat_files\...` never misfires a WeChat room!
+ */
+export function sanitizePromptForReflex(raw: string): string {
+  if (!raw) return "";
+  let text = raw;
+  // Remove injected system blocks or XML wrappers
+  text = text.replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, " ");
+  text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ");
+  // Remove fenced code blocks (often stack traces or pasted logs)
+  text = text.replace(/```[\s\S]*?```/g, " ");
+  // Remove file:/// URIs and http(s) URLs
+  text = text.replace(/\b(?:file|https?):\/\/[^\s"'<>]+/gi, " ");
+  // Remove Windows drive paths: C:\Users\...\foo.m4a or C:/Users/.../foo
+  text = text.replace(/[A-Za-z]:[\\/][^\s"'<>|?*\u4e00-\u9fa5]*(?:[\\/][^\s"'<>|?*]+)*/g, " ");
+  // Also catch Windows paths containing CJK folder names up to whitespace or punctuation
+  text = text.replace(/[A-Za-z]:\\[^\s,，。！？;；"']+/g, " ");
+  // Remove POSIX absolute paths like /Users/foo/bar or /home/foo/bar
+  text = text.replace(/(?:^|\s)\/(?:Users|home|var|tmp|opt|etc|mnt)\/[^\s"'<>]+/g, " ");
+  // Remove wxid / long random hex/base64 identifiers
+  text = text.replace(/\bwxid_[a-z0-9_]+\b/gi, " ");
+  text = text.replace(/\b[0-9a-f]{16,}\b/gi, " ");
+  // Collapse whitespace
+  text = text.replace(/\s+/g, " ").trim();
+  return text;
+}
 
 function hasMissingSpecificPlatform(prompt: string, hits: SearchHit[]): string | null {
   for (const check of SPECIFIC_PLATFORM_CHECKS) {
@@ -48,7 +84,7 @@ function hasMissingSpecificPlatform(prompt: string, hits: SearchHit[]): string |
 }
 
 /**
- * Evaluate a user prompt in <10ms to decide whether SkillPalace should fire
+ * Evaluate a user prompt in <15ms to decide whether SkillPalace should fire
  * a neural reflex reminder (local palace hit or GitHub self-evolution scout).
  */
 export function evaluateReflex(
@@ -58,9 +94,20 @@ export function evaluateReflex(
   usage: UsageMemory,
   preferredRoom?: string
 ): ReflexDecision {
-  const clean = (prompt || "").trim();
-  if (!clean || clean.length < 4 || clean.startsWith("/") || CHITCHAT_RE.test(clean)) {
-    return { triggered: false, mode: "none", topHits: [], message: "" };
+  const rawTrim = (prompt || "").trim();
+  if (!rawTrim || rawTrim.startsWith("/")) {
+    return { triggered: false, mode: "none", topHits: [], message: "", sanitizedPrompt: "" };
+  }
+
+  const clean = sanitizePromptForReflex(rawTrim);
+  if (!clean || clean.length < 4 || CHITCHAT_RE.test(clean)) {
+    return { triggered: false, mode: "none", topHits: [], message: "", sanitizedPrompt: clean };
+  }
+
+  // Require at least some real natural-language letters/CJK (avoid pure timestamps/numbers/symbols)
+  const meaningfulChars = clean.replace(/[^a-zA-Z\u4e00-\u9fa5]/g, "");
+  if (meaningfulChars.length < 3) {
+    return { triggered: false, mode: "none", topHits: [], message: "", sanitizedPrompt: clean };
   }
 
   const hits = searchPalace(state, clean, {
@@ -84,9 +131,10 @@ export function evaluateReflex(
       mode: "scout-explicit",
       room: top?.room,
       topHits: hits.slice(0, 4),
+      sanitizedPrompt: clean,
       message:
         `[SkillPalace 进化侦察触发] 用户希望查找外部/GitHub 更优插件或 Skill。${localSummary}` +
-        `请第一步调用 \`palace_scout(query)\` 检索 GitHub 高星开源 Skill/MCP 并对比本地宫殿；若发现优质方案，可询问用户是否执行 \`palace evolve <owner/repo>\` 一键收入宫殿自我迭代。`
+        `请第一步调用 \`palace_scout(query)\` 检索 GitHub 高星开源 Skill/MCP 并对比本地宫殿；若发现优质方案，可询问用户是否调用 \`palace_evolve(repo)\` 一键收入宫殿自我迭代。`
     };
   }
 
@@ -97,14 +145,19 @@ export function evaluateReflex(
       triggered: true,
       mode: "scout-gap",
       topHits: hits.slice(0, 2),
+      sanitizedPrompt: clean,
       message:
         `[SkillPalace 进化雷达] 检测到你提到了「${missingPlatform}」，但本地记忆宫殿暂缺对应专属 Skill/MCP！` +
-        `请第一步调用 \`palace_scout("${clean.slice(0, 36)}")\` 侦察 GitHub 高星开源插件/Skill，若有现成好方案可推荐给用户并用 \`palace evolve\` 一键收入宫殿自我迭代！`
+        `请第一步调用 \`palace_scout("${clean.slice(0, 36)}")\` 侦察 GitHub 高星开源插件/Skill，若有现成好方案可推荐给用户并通过 \`palace_evolve\` 一键收入宫殿自我迭代！`
     };
   }
 
   // Mode 2: Strong match in local Memory Palace (prevent model from winging it!)
-  if (top && topScore >= 14) {
+  // Require high precision (42+) when prompt has no clear actionable tech/domain signal so casual chat never misfires
+  const hasTechIntent = ACTIONABLE_TECH_RE.test(clean) || DOMAIN_SIGNAL_RE.test(clean);
+  const hitThreshold = hasTechIntent ? 14 : 42;
+
+  if (top && topScore >= hitThreshold) {
     const roomObj = state.rooms.find((r) => r.id === top.room);
     const roomLabel = roomObj ? `${roomObj.id}(${roomObj.nameZh})` : top.room;
     const picks = hits
@@ -117,6 +170,7 @@ export function evaluateReflex(
       mode: "local-hit",
       room: top.room,
       topHits: hits.slice(0, 4),
+      sanitizedPrompt: clean,
       message:
         `[SkillPalace 神经反射] 命中「${roomLabel}」| 高匹配抽屉：${picks}。` +
         `硬规则：严禁跳过宫殿凭空手写！第一步必须优先调 \`palace_draw_skill\` / \`palace_inspect_tool\` / \`palace_walk_route\` 抽取现成规范与工具提速；如发现本地工具仍有不足，可顺手调 \`palace_scout\` 查找 GitHub 更优升级方案。`
@@ -129,13 +183,14 @@ export function evaluateReflex(
       triggered: true,
       mode: "scout-gap",
       topHits: hits.slice(0, 2),
+      sanitizedPrompt: clean,
       message:
         `[SkillPalace 进化雷达] 检测到专业领域任务，但本地记忆宫殿暂缺高匹配 Skill/MCP！` +
-        `请先调 \`palace_scout("${clean.slice(0, 40)}")\` 顺便侦察 GitHub 是否有成熟高星开源插件或 Skill 可用，若有好方案可先推荐给用户并支持一键收入宫殿迭代升级。`
+        `请先调 \`palace_scout("${clean.slice(0, 40)}")\` 顺便侦察 GitHub 是否有成熟高星开源插件或 Skill 可用，若有好方案可先推荐给用户并支持通过 \`palace_evolve\` 一键收入宫殿迭代升级。`
     };
   }
 
-  return { triggered: false, mode: "none", topHits: hits.slice(0, 2), message: "" };
+  return { triggered: false, mode: "none", topHits: hits.slice(0, 2), message: "", sanitizedPrompt: clean };
 }
 
 /**

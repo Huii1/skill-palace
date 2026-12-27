@@ -8,7 +8,7 @@ import {
   ListToolsRequestSchema
 } from "@modelcontextprotocol/sdk/types.js";
 import { searchPalace } from "../core/search.js";
-import { scoutGitHubCapabilities } from "../core/scout.js";
+import { evolveFromGitHubRepo, scoutGitHubCapabilities } from "../core/scout.js";
 import {
   extractFrontmatter,
   listSkillSubFiles,
@@ -75,7 +75,7 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
   let lastAutoIngestAt = 0;
 
   const server = new Server(
-    { name: "skill-palace", version: "0.1.0" },
+    { name: "skill-palace", version: "1.2.0" },
     { capabilities: { tools: { listChanged: true } } }
   );
 
@@ -272,6 +272,30 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
               }
             },
             required: ["query"]
+          }
+        },
+        {
+          name: "palace_evolve",
+          description:
+            "Self-Evolution Installer: import a GitHub Skill pack (SKILL.md) OR auto-parse and register a GitHub MCP server (npx/uvx) straight into your dormant Memory Palace vault (0 startup tokens). Confirm with the user before calling.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              repo: {
+                type: "string",
+                description: "GitHub repository in 'owner/repo' format or full URL"
+              },
+              room: {
+                type: "string",
+                description: "Optional target room ID (omit to auto-classify)"
+              },
+              mode: {
+                type: "string",
+                enum: ["auto", "skill", "mcp"],
+                description: "Import as Skill, dormant MCP server, or auto-detect (default auto)"
+              }
+            },
+            required: ["repo"]
           }
         }
       ]
@@ -673,7 +697,7 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
 
       const lines = [
         `# 🧬 SkillPalace GitHub Evolution Scout: "${report.query}"`,
-        `Search terms: \`${report.searchKeywords}\``,
+        `Search terms: \`${report.searchKeywords}\` | Auth: \`${report.authMode}\`${report.cached ? " (cached)" : ""}`,
         `> ${report.evolutionAdvice}`,
         ""
       ];
@@ -698,8 +722,41 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
         }
       }
       lines.push("");
-      lines.push("Tip: Ask the user before running `palace evolve <owner/repo>` to permanently import a Skill repo into the Memory Palace.");
+      lines.push("Tip: Ask the user before calling `palace_evolve(repo)` (or `palace evolve <owner/repo>`) to absorb a Skill pack or dormant MCP server into the Memory Palace.");
       return textResult(lines.join("\n"));
+    }
+
+    if (name === "palace_evolve") {
+      const repo = String(args.repo || "").trim();
+      if (!repo) return textResult("Missing required parameter: repo", true);
+      const room = typeof args.room === "string" && args.room.trim() ? args.room.trim() : undefined;
+      const mode = (args.mode === "skill" || args.mode === "mcp" ? args.mode : "auto") as "auto" | "skill" | "mcp";
+      try {
+        const res = await evolveFromGitHubRepo(repo, { room, mode });
+        const lines: string[] = [
+          `# 🧬 Evolved SkillPalace from \`${res.repo}\` (mode: ${res.mode})`,
+          ""
+        ];
+        if (res.importedSkills.length > 0) {
+          lines.push(`## Imported Skills (${res.importedSkills.length})`);
+          for (const s of res.importedSkills) {
+            lines.push(`- \`${s.id}\` → room \`${s.room}\` (vault: \`${s.vaultPath}\`)`);
+          }
+        }
+        if (res.registeredMcp) {
+          const m = res.registeredMcp;
+          lines.push(`## Registered Dormant MCP Server (0 Startup Tokens)`);
+          lines.push(`- \`${m.id}\` → room \`${m.room}\``);
+          lines.push(`- Launch: \`${m.command} ${m.args.join(" ")}\` (detected via ${m.source})`);
+          if (m.envKeys.length > 0) {
+            lines.push(`- Required/Optional Env Vars: \`${m.envKeys.join("`, `")}\``);
+          }
+        }
+        return textResult(lines.join("\n"));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return textResult(`Failed to evolve from "${repo}": ${msg}`, true);
+      }
     }
 
     return textResult(`Unknown SkillPalace tool: ${name}`, true);

@@ -143,7 +143,7 @@ export function generateDefaultJourneys(
       step: 2,
       title: "原理图审查与出图",
       room: "industrial-automation",
-      skills: pickSkills(["gurun-schematic-standard", "elec-schematic-review"]),
+      skills: pickSkills(["elec-schematic-review", "fa-electrical-calc"]),
       mcpServers: pickMcps(["fa_autocad_elec", "fa_eplan"]),
       mnemonicCue: "拿起红蓝审图放大镜，给每条母排和端子排照 X 光！"
     },

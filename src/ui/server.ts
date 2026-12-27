@@ -20,11 +20,12 @@ import {
 } from "../core/store.js";
 import { computeTokenAudit } from "../core/token-audit.js";
 import type { PalaceArchitectureId, PalaceJourney } from "../core/types.js";
-import { listBackups } from "../sync/backup.js";
+import { listBackups, restoreBackup } from "../sync/backup.js";
 import { runPalaceDoctor } from "../sync/doctor.js";
 import {
   applyPalace,
   moveItemToRoom,
+  resolvePalaceLaunchSpec,
   scanAllClients,
   setPinStatus
 } from "../sync/engine.js";
@@ -63,6 +64,14 @@ export async function startPalaceUiServer(port = 4789): Promise<{
       if (req.method === "GET" && pathname === "/") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(html);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/favicon.ico") {
+        const svg =
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#182235"/><rect x="4" y="4" width="56" height="56" rx="11" fill="none" stroke="#D8AE63" stroke-width="3"/><text x="32" y="43" font-size="30" text-anchor="middle" fill="#F3D28B" font-family="Georgia,serif" font-weight="700">宫</text></svg>';
+        res.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" });
+        res.end(svg);
         return;
       }
 
@@ -149,11 +158,25 @@ export async function startPalaceUiServer(port = 4789): Promise<{
         return;
       }
 
+      if (req.method === "GET" && pathname === "/api/mcp-snippet") {
+        const spec = resolvePalaceLaunchSpec();
+        sendJson(res, 200, {
+          mcpServers: {
+            "skill-palace": {
+              command: spec.command,
+              args: spec.args
+            }
+          }
+        });
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/evolve") {
         const body = await readJsonBody(req);
         const repo = String(body.repo || "").trim();
         const room = typeof body.room === "string" && body.room.trim() ? body.room.trim() : undefined;
-        const resObj = await evolveFromGitHubRepo(repo, { room });
+        const mode = (body.mode === "mcp" || body.mode === "skill" ? body.mode : "auto") as "auto" | "skill" | "mcp";
+        const resObj = await evolveFromGitHubRepo(repo, { room, mode });
         sendJson(res, 200, resObj);
         return;
       }
@@ -324,6 +347,37 @@ export async function startPalaceUiServer(port = 4789): Promise<{
       if (req.method === "POST" && pathname === "/api/apply-preview") {
         const report = await applyPalace({ dryRun: true });
         sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/apply") {
+        const body = await readJsonBody(req);
+        const preserveCompat = body.preserveHeadlessMcpCompat === true ? true : undefined;
+        const report = await applyPalace({
+          dryRun: false,
+          preserveHeadlessMcpCompat: preserveCompat,
+          reason: "ui-apply"
+        });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/restore") {
+        const body = await readJsonBody(req);
+        const backupId = typeof body.backupId === "string" && body.backupId.trim() ? body.backupId.trim() : undefined;
+        const restored = await restoreBackup(backupId);
+        const state = await loadPalaceState();
+        state.managedClients = [];
+        for (const s of Object.values(state.skills)) {
+          s.vaulted = false;
+          if (s.originalPaths[0]) s.activePath = s.originalPaths[0];
+        }
+        await savePalaceState(state);
+        sendJson(res, 200, {
+          backupId: restored.manifest.id,
+          restoredFiles: restored.restoredFiles,
+          restoredSkills: restored.restoredSkills
+        });
         return;
       }
 

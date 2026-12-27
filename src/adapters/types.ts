@@ -79,7 +79,7 @@ export function buildAntiAmnesiaRuleBlock(state: PalaceState): string {
     "## SkillPalace 记忆宫殿按需调用铁律（跨窗口永久生效）",
     "- 本机专业 Skill 与 MCP 已按「记忆宫殿法」统一归档至 `skill-palace` MCP 网关以极致节省上下文 Token；随身热装（如 `agy-fast` 等高频底座）保持原生直连。",
     `- 现有宫殿房间：${roomSummaries.join("、") || "运行 palace init 初始化"}。`,
-    "- **硬规定**：遇到任何垂直领域任务（超出随身热装能力）时，**禁止凭空猜规则或跳过专业工具**，第一步必须调 `palace_locate(query)` 或 `palace_enter(room)` 定位并按需抽取 `palace_draw_skill` / `palace_inspect_tool` → `palace_invoke_tool`；若本地宫殿空缺该领域或用户希望寻找更优轮子，顺手调 `palace_scout(query)` 侦察 GitHub 优质开源 Skill/MCP 实现宫殿自我迭代。",
+    "- **硬规定**：遇到任何垂直领域任务（超出随身热装能力）时，**禁止凭空猜规则或跳过专业工具**，第一步必须调 `palace_locate(query)` 或 `palace_enter(room)` 定位并按需抽取 `palace_draw_skill` / `palace_inspect_tool` → `palace_invoke_tool`；若本地宫殿空缺该领域或用户希望寻找更优轮子，顺手调 `palace_scout(query)` 侦察 GitHub 优质开源 Skill/MCP，征得用户同意后可用 `palace_evolve(repo)` 一键收入冷库实现宫殿自我迭代。",
     RULE_END_MARKER
   ].join("\n");
 }

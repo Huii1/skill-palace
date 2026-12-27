@@ -16,7 +16,7 @@ export const DEFAULT_ROOMS: RoomDefinition[] = [
       "mcgs", "mcgspro", "ebpro", "hmi", "scada", "wincc", "openprimo",
       "modbus", "opcua", "profinet", "mqtt", "sparkplug", "pcap", "serial", "plctap",
       "eplan", "autocad", "cad", "schematic", "elec", "electrical", "vfd", "servo",
-      "pid", "gurun", "fa-", "fa_", "ee-", "ee_", "commissioning", "工控", "电气", "博途", "西门子",
+      "pid", "fa-", "fa_", "ee-", "ee_", "commissioning", "工控", "电气", "博途", "西门子",
       "三菱", "昆仑通态", "触摸屏", "上位机", "原理图", "梯形图", "强电", "变频器", "伺服", "调试"
     ],
     builtin: true
@@ -279,7 +279,7 @@ export function discoverAutoCombos(
       title: "电气计算与原理图出图连招",
       room: "industrial-automation",
       description: "先用 fa_elec_calc 计算强电参数与物料选型，再按原理图规范审查与出图",
-      skillPattern: /(elec|gurun|schematic)/i,
+      skillPattern: /(elec|schematic|electrical)/i,
       mcpPattern: /(elec_calc|autocad|eplan)/i,
       triggerKeywords: ["原理图", "强电计算", "选型", "电柜", "schematic", "cad"]
     },

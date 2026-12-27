@@ -1,0 +1,27 @@
+name: 🐛 Bug Report / 问题反馈
+description: 遇到报错、路径识别或兼容问题？贴出 palace doctor 输出我们立刻修！
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / OS
+      options:
+        - Windows 10/11
+        - macOS
+        - Linux / WSL
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: 执行了哪条命令？出现了什么现象？
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "palace doctor 输出（选填，注意打码隐私路径）"
+      render: shell

@@ -11,7 +11,7 @@ export const DEFAULT_SYNONYM_GROUPS: string[][] = [
   ["昆仑通态", "mcgs", "mcgspro", "mcgsstu", "触摸屏", "hmi"],
   ["上位机", "scada", "组态", "中控"],
   ["原理图", "图纸", "审图", "cad", "autocad", "eplan", "schematic", "dwg"],
-  ["强电", "选型", "计算", "电机", "空开", "线径", "压降", "elec", "calc", "gurun", "固润"],
+  ["强电", "选型", "计算", "电机", "空开", "线径", "压降", "elec", "calc"],
   ["变频器", "伺服", "vfd", "servo", "pid", "调参"],
   ["调试", "排故", "查线", "抓包", "commissioning", "plctap", "modbus", "opcua", "pcap"],
   ["梯形图", "lad", "scl", "plc"],
@@ -56,10 +56,21 @@ function buildSynonymMap(customSynonyms?: Record<string, string[]>): Map<string,
 
 const CJK_RE = /[\u4e00-\u9fa5]/;
 
+const STOP_WORDS = new Set([
+  // Common Chinese conversational filler bigrams/trigrams that pollute BM25 & reflex
+  "帮我", "帮忙", "看看", "看下", "一下", "行不行", "行吗", "可以", "可以吗", "好了", "好吗",
+  "这个", "那个", "这些", "那些", "怎么", "怎么样", "什么", "为什么", "现在", "已经", "没有",
+  "知道", "觉得", "应该", "需要", "想要", "我想", "你帮", "我放", "放在", "里面", "文件夹",
+  "东西", "问题", "一下吧", "给我", "告诉", "请问", "能不能", "是不是", "有没有", "然后",
+  "但是", "如果", "因为", "所以", "就是", "还是", "或者", "以及", "一个", "一些", "这种",
+  // Common English filler words
+  "the", "and", "for", "with", "this", "that", "from", "have", "please", "help", "check", "look"
+]);
+
 /**
  * Bilingual tokenizer:
  * - Splits English/ASCII identifiers on non-alphanumeric boundaries (keeping hyphen compounds too)
- * - Splits CJK runs into overlapping bigrams + known dictionary phrases
+ * - Splits CJK runs into overlapping bigrams + trigrams while filtering conversational stop words
  */
 export function tokenizeBilingual(text: string): string[] {
   const lower = (text || "").toLowerCase();
@@ -68,10 +79,10 @@ export function tokenizeBilingual(text: string): string[] {
   // 1. ASCII / alphanumeric tokens (including compound words like s7-1500, fa_elec_calc)
   const asciiMatches = lower.match(/[a-z0-9][a-z0-9_-]{0,40}/g) || [];
   for (const m of asciiMatches) {
-    tokens.add(m);
+    if (!STOP_WORDS.has(m)) tokens.add(m);
     if (m.includes("-") || m.includes("_")) {
       for (const part of m.split(/[-_]+/)) {
-        if (part.length >= 2) tokens.add(part);
+        if (part.length >= 2 && !STOP_WORDS.has(part)) tokens.add(part);
       }
     }
   }
@@ -79,14 +90,16 @@ export function tokenizeBilingual(text: string): string[] {
   // 2. CJK contiguous runs -> whole run (if <=4) + bigrams + trigrams
   const cjkRuns = lower.match(/[\u4e00-\u9fa5]+/g) || [];
   for (const run of cjkRuns) {
-    if (run.length <= 4) tokens.add(run);
+    if (run.length <= 4 && !STOP_WORDS.has(run)) tokens.add(run);
     for (let i = 0; i < run.length - 1; i += 1) {
-      tokens.add(run.slice(i, i + 2));
+      const bi = run.slice(i, i + 2);
+      if (!STOP_WORDS.has(bi)) tokens.add(bi);
       if (i + 3 <= run.length) {
-        tokens.add(run.slice(i, i + 3));
+        const tri = run.slice(i, i + 3);
+        if (!STOP_WORDS.has(tri)) tokens.add(tri);
       }
     }
-    if (run.length === 1) tokens.add(run);
+    if (run.length === 1 && !STOP_WORDS.has(run)) tokens.add(run);
   }
 
   return Array.from(tokens);

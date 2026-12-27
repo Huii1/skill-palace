@@ -22,6 +22,7 @@ import {
   applyPalace,
   autoIngestIfNeeded,
   moveItemToRoom,
+  resolvePalaceLaunchSpec,
   scanAllClients,
   setPinStatus
 } from "./sync/engine.js";
@@ -129,14 +130,14 @@ function openBrowser(url: string) {
 
 function printHelp() {
   console.log(`
-${C.bold}${C.cyan}🏛️  SkillPalace (v1.1.0)${C.reset} — Memory Palace for AI Skills & MCP Servers
+${C.bold}${C.cyan}🏛️  SkillPalace (v1.2.0)${C.reset} — Memory Palace for AI Skills & MCP Servers
 
 ${C.bold}Usage:${C.reset}
   palace <command> [options]
 
 ${C.bold}Core Commands:${C.reset}
-  init [--dry-run] [--clients a,b]     Scan all clients, classify into Memory Palace rooms & preview/apply
-  scan [--json]                        Scan installed clients (AGY/Codex/Claude/DSH/Cursor...) without modifying files
+  init [--yes] [--clients a,b]         One-step onboarding: scan, preview (or apply + install reflex hooks with --yes)
+  scan [--json]                        Scan 10 clients (AGY/Claude/Codex/Cursor/Trae/Cline/Roo/Windsurf/DSH/Gemini)
   status [--json]                      Show Memory Palace rooms, Hot-Pocket items, and Before/After Token audit
   apply [--dry-run] [--clients a,b]    Backup & activate SkillPalace across clients (vault non-pinned skills + MCP gateway)
         [--preserve-headless-compat]   Keep Codex/DSH native MCP entries intact for headless bot scripts
@@ -146,20 +147,21 @@ ${C.bold}Core Commands:${C.reset}
   backups                              List all available rollback snapshots
   doctor [--json]                      Audit MCP executables, Skill vault integrity, client config syntax & backups
   verify [--probe-mcp <id>]            Run live end-to-end MCP gateway verification (L0->L1->L2->L3)
+  export-mcp                           Print universal mcpServers JSON snippet for Cherry Studio / Zed / any MCP client
 
 ${C.bold}Palace Management:${C.reset}
   search <query> [--room <id>]         Test bilingual BM25 + synonym search across all rooms
   pin <id> / unpin <id>                Promote to Hot Pocket (native) or return to Memory Palace vault
   move <id> <room-id>                  Move a Skill or MCP server into another room
   add <local-skill-dir> [--room <id>]  Import a local Skill folder directly into the Palace Vault
-  scout <query> [--kind all|mcp|skill] Scout GitHub for top-starred Skills & MCPs and compare with your Palace
-  evolve <owner/repo> [--room <id>]    Import SKILL.md pack from a GitHub repo straight into the Palace Vault
+  scout <query> [--kind all|mcp|skill] Scout GitHub for top-starred Skills & MCPs (auto-uses gh CLI / GITHUB_TOKEN)
+  evolve <owner/repo> [--as-mcp]       Import GitHub Skill pack OR register dormant MCP server straight into Vault
   hooks <install|remove> [--clients]   Install/remove Neural Reflex auto-trigger hooks (Antigravity & Claude Code)
   reflex --client <antigravity|claude> Internal fast (<15ms) stdin/stdout hook runner
   watch                                Real-time auto-ingest watcher for newly installed Skills & MCPs
 
 ${C.bold}Runtime & UI:${C.reset}
-  serve                                Run as stdio MCP server (mounted by AI clients)
+  serve                                Run as stdio MCP server (9 compact meta-tools incl. palace_scout & palace_evolve)
   ui [--port 4789] [--no-open]         Launch interactive local 2D Memory Palace Web UI
 `);
 }
@@ -214,21 +216,50 @@ async function main() {
     return;
   }
 
+  if (command === "export-mcp") {
+    const spec = resolvePalaceLaunchSpec();
+    const snippet = {
+      mcpServers: {
+        "skill-palace": {
+          command: spec.command,
+          args: spec.args
+        }
+      }
+    };
+    console.log(JSON.stringify(snippet, null, 2));
+    return;
+  }
+
   if (command === "evolve") {
     const repo = args[0];
     if (!repo) {
-      console.error("Usage: palace evolve <owner/repo-or-github-url> [--room <room-id>]");
+      console.error("Usage: palace evolve <owner/repo-or-github-url> [--room <room-id>] [--as-mcp|--as-skill]");
       process.exitCode = 1;
       return;
     }
+    const mode = flags["as-mcp"] ? "mcp" : flags["as-skill"] ? "skill" : "auto";
     const res = await evolveFromGitHubRepo(repo, {
-      room: typeof flags.room === "string" ? flags.room : undefined
+      room: typeof flags.room === "string" ? flags.room : undefined,
+      mode
     });
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
     console.log(
-      `${C.green}✓${C.reset} Evolved Palace from ${C.bold}${res.repo}${C.reset}: imported ${res.importedSkills.length} skill(s):`
+      `${C.green}✓${C.reset} Evolved Palace from ${C.bold}${res.repo}${C.reset} (mode=${res.mode}):`
     );
     for (const s of res.importedSkills) {
-      console.log(`  - ${C.cyan}${s.id}${C.reset} → room "${s.room}" (${s.vaultPath})`);
+      console.log(`  - [SKILL] ${C.cyan}${s.id}${C.reset} → room "${s.room}" (${s.vaultPath})`);
+    }
+    if (res.registeredMcp) {
+      const m = res.registeredMcp;
+      console.log(
+        `  - [MCP]   ${C.cyan}${m.id}${C.reset} → room "${m.room}" (cmd: ${m.command} ${m.args.join(" ")})`
+      );
+      if (m.envKeys.length > 0) {
+        console.log(`            ${C.yellow}Env vars referenced:${C.reset} ${m.envKeys.join(", ")}`);
+      }
     }
     return;
   }
@@ -336,9 +367,22 @@ async function main() {
     }
     if (dryRun) {
       console.log(
-        `\n${C.bold}Ready to activate?${C.reset} Run: ${C.green}palace apply${C.reset} (add ${C.dim}--preserve-headless-compat${C.reset} to keep Codex/DSH native MCP entries intact for scripts).`
+        `\n${C.bold}Ready to activate?${C.reset} Run: ${C.green}palace init --yes${C.reset} (activates + installs <15ms Reflex Hooks) or ${C.green}palace apply${C.reset}.`
       );
     } else {
+      if (command === "init" && flags["no-hooks"] !== true) {
+        try {
+          const hookRes = await manageReflexHooks("install", { clients });
+          const installedCount = hookRes.updatedClients.filter((u) => u.changed).length;
+          if (hookRes.updatedClients.length > 0) {
+            console.log(
+              `  ${C.green}⚡ Reflex Hooks${C.reset}  : synced for ${hookRes.updatedClients.map((u) => u.client).join(", ")} (changed=${installedCount})`
+            );
+          }
+        } catch {
+          // Non-fatal if reflex hooks client is not installed
+        }
+      }
       console.log(
         `\n${C.dim}Rollback anytime with: palace restore ${report.backupId}${C.reset}`
       );

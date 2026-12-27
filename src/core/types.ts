@@ -5,7 +5,10 @@ export type ClientId =
   | "dsh"
   | "cursor"
   | "windsurf"
-  | "gemini-cli";
+  | "gemini-cli"
+  | "trae"
+  | "cline"
+  | "roo-code";
 
 export type PalaceArchitectureId = "florentine" | "blueprint" | "pavilion";
 

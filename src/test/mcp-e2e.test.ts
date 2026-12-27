@@ -159,9 +159,12 @@ rl.on("line", (line) => {
   try {
     await client.connect(transport);
 
-    // Check exposed meta-tools (strictly 8 compact Memory Palace tools including palace_scout)
+    // Check exposed meta-tools (strictly 9 compact Memory Palace tools including palace_scout & palace_evolve)
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 8);
+    assert.equal(listed.tools.length, 9);
+    const names = listed.tools.map((t) => t.name);
+    assert.ok(names.includes("palace_scout"));
+    assert.ok(names.includes("palace_evolve"));
     const enterTool = listed.tools.find((t) => t.name === "palace_enter");
     assert.ok(enterTool?.description?.includes("industrial-automation"));
 
