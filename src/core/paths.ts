@@ -1,0 +1,57 @@
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+
+export interface PalacePaths {
+  userHome: string;
+  root: string;
+  palaceJson: string;
+  configJson: string;
+  usageJson: string;
+  toolSchemaCacheJson: string;
+  ingestStateJson: string;
+  vaultDir: string;
+  vaultSkillsDir: string;
+  backupsDir: string;
+  logsDir: string;
+}
+
+/**
+ * Resolve user home directory. Honors SKILL_PALACE_USER_HOME for sandboxed tests.
+ */
+export function getUserHome(): string {
+  const override = process.env.SKILL_PALACE_USER_HOME?.trim();
+  return override ? resolve(override) : homedir();
+}
+
+/**
+ * Resolve SkillPalace data home (~/.skill-palace by default).
+ * Honors SKILL_PALACE_HOME for isolated runs and tests.
+ */
+export function getPalacePaths(): PalacePaths {
+  const userHome = getUserHome();
+  const rootOverride = process.env.SKILL_PALACE_HOME?.trim();
+  const root = rootOverride ? resolve(rootOverride) : join(userHome, ".skill-palace");
+  const vaultDir = join(root, "vault");
+
+  return {
+    userHome,
+    root,
+    palaceJson: join(root, "palace.json"),
+    configJson: join(root, "config.json"),
+    usageJson: join(root, "usage-memory.json"),
+    toolSchemaCacheJson: join(root, "tool-schemas.cache.json"),
+    ingestStateJson: join(root, "ingest-state.json"),
+    vaultDir,
+    vaultSkillsDir: join(vaultDir, "skills"),
+    backupsDir: join(root, "backups"),
+    logsDir: join(root, "logs")
+  };
+}
+
+/**
+ * Normalize a path for cross-platform stable key comparison.
+ */
+export function normalizePathKey(p: string): string {
+  const resolved = resolve(p).replace(/\\/g, "/");
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}

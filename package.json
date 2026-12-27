@@ -1,0 +1,61 @@
+{
+  "name": "skill-palace",
+  "version": "1.0.0",
+  "description": "Memory Palace architecture for AI Agents: classify, lazy-load, and orchestrate Skills & MCP servers across Antigravity, Codex, Claude Code, DSH, and Cursor — cutting startup context tokens by up to 95%+.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "agent-skills",
+    "memory-palace",
+    "progressive-disclosure",
+    "token-optimization",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "cursor",
+    "mcp-router",
+    "lazy-mcp"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/Huii1/skill-palace#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Huii1/skill-palace.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Huii1/skill-palace/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "skill-palace": "./dist/cli.js",
+    "palace": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -w -p tsconfig.json",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "start": "node dist/cli.js",
+    "serve": "node dist/cli.js serve",
+    "ui": "node dist/cli.js ui"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "smol-toml": "^1.3.3",
+    "yaml": "^2.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

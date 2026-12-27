@@ -1,0 +1,469 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { getAllClientAdapters } from "./adapters/clients.js";
+import { searchPalace } from "./core/search.js";
+import {
+  loadPalaceConfig,
+  loadPalaceState,
+  loadUsageMemory,
+  savePalaceConfig,
+  savePalaceState
+} from "./core/store.js";
+import { computeTokenAudit } from "./core/token-audit.js";
+import type { ClientId, PalaceState, TokenAuditSummary } from "./core/types.js";
+import { startPalaceStdioServer } from "./mcp/server.js";
+import { listBackups, restoreBackup } from "./sync/backup.js";
+import { runPalaceDoctor } from "./sync/doctor.js";
+import {
+  addLocalSkillToPalace,
+  applyPalace,
+  autoIngestIfNeeded,
+  moveItemToRoom,
+  scanAllClients,
+  setPinStatus
+} from "./sync/engine.js";
+import { runPalaceVerify } from "./sync/verify.js";
+import { startPalaceWatcher } from "./sync/watcher.js";
+import { startPalaceUiServer } from "./ui/server.js";
+
+const C = {
+  reset: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
+  cyan: "\x1b[36m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  magenta: "\x1b[35m",
+  red: "\x1b[31m"
+};
+
+function parseArgs(argv: string[]) {
+  const flags: Record<string, string | boolean> = {};
+  const positional: string[] = [];
+  const multiValueFlags = new Set(["clients"]);
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token.startsWith("--")) {
+      const eq = token.indexOf("=");
+      if (eq > 0) {
+        flags[token.slice(2, eq)] = token.slice(eq + 1);
+      } else {
+        const key = token.slice(2);
+        const next = argv[i + 1];
+        if (!next || next.startsWith("--")) {
+          flags[key] = true;
+        } else if (multiValueFlags.has(key)) {
+          // Absorb multiple space-separated tokens too (handles PowerShell unquoted comma array expansion)
+          const vals: string[] = [];
+          while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+            vals.push(argv[i + 1]);
+            i += 1;
+          }
+          flags[key] = vals.join(",");
+        } else {
+          flags[key] = next;
+          i += 1;
+        }
+      }
+    } else {
+      positional.push(token);
+    }
+  }
+  return { command: positional[0] || "help", args: positional.slice(1), flags };
+}
+
+function parseClientsFlag(raw: string | boolean | undefined): ClientId[] | undefined {
+  if (typeof raw !== "string" || !raw.trim() || raw.trim() === "all") return undefined;
+  const list = raw
+    .split(/[,;\s]+/)
+    .map((s) => s.trim().toLowerCase() as ClientId)
+    .filter(Boolean);
+  return list.length > 0 ? list : undefined;
+}
+
+function printAuditBanner(state: PalaceState, audit: TokenAuditSummary, detectedClients: ClientId[]) {
+  console.log("");
+  console.log(`${C.bold}${C.cyan}🏛️  SkillPalace — Memory Palace Token Audit${C.reset}`);
+  console.log(`${C.dim}──────────────────────────────────────────────────────────────────${C.reset}`);
+  console.log(
+    `  Detected Clients : ${C.bold}${detectedClients.join(", ") || "(none)"}${C.reset}`
+  );
+  console.log(
+    `  Total Discovered : ${C.bold}${audit.before.skillCount}${C.reset} Skills, ${C.bold}${audit.before.mcpServerCount}${C.reset} MCP Servers, ${C.bold}${state.combos.length}${C.reset} Combos`
+  );
+  console.log(
+    `  Startup Tokens   : ${C.yellow}${audit.before.totalStartupTokens.toLocaleString()}${C.reset}  →  ${C.green}${C.bold}${audit.after.totalStartupTokens.toLocaleString()}${C.reset}  (${C.green}${C.bold}-${audit.savedPercent}%${C.reset}, saving ~${audit.savedTokens.toLocaleString()} tokens/turn)`
+  );
+  console.log(
+    `  Hot Pocket (Pin) : ${audit.after.pinnedSkillCount} Skills, ${audit.after.pinnedMcpCount} MCPs`
+  );
+  console.log(`${C.dim}──────────────────────────────────────────────────────────────────${C.reset}`);
+
+  const skills = Object.values(state.skills);
+  const mcps = Object.values(state.mcpServers);
+  console.log(`${C.bold}  Memory Palace Rooms:${C.reset}`);
+  for (const room of state.rooms) {
+    const sc = skills.filter((s) => s.room === room.id).length;
+    const mc = mcps.filter((m) => m.room === room.id).length;
+    if (sc === 0 && mc === 0) continue;
+    const cc = state.combos.filter((c) => c.room === room.id).length;
+    console.log(
+      `    ${room.icon} ${room.id.padEnd(23)} ${room.nameZh.padEnd(10)} ${String(sc).padStart(3)} Skills | ${String(mc).padStart(2)} MCPs | ${cc} Combos`
+    );
+  }
+  console.log("");
+}
+
+function openBrowser(url: string) {
+  if (process.platform === "win32") {
+    spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
+  } else if (process.platform === "darwin") {
+    spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
+  } else {
+    spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+  }
+}
+
+function printHelp() {
+  console.log(`
+${C.bold}${C.cyan}🏛️  SkillPalace (v1.0.0)${C.reset} — Memory Palace for AI Skills & MCP Servers
+
+${C.bold}Usage:${C.reset}
+  palace <command> [options]
+
+${C.bold}Core Commands:${C.reset}
+  init [--dry-run] [--clients a,b]     Scan all clients, classify into Memory Palace rooms & preview/apply
+  scan [--json]                        Scan installed clients (AGY/Codex/Claude/DSH/Cursor...) without modifying files
+  status [--json]                      Show Memory Palace rooms, Hot-Pocket items, and Before/After Token audit
+  apply [--dry-run] [--clients a,b]    Backup & activate SkillPalace across clients (vault non-pinned skills + MCP gateway)
+        [--preserve-headless-compat]   Keep Codex/DSH native MCP entries intact for headless bot scripts
+        [--no-archive-skills]          Only configure MCP gateway & rules without moving Skill directories
+        [--no-prune-mcps]              Keep existing MCP servers alongside skill-palace
+  restore [backup-id]                  100% lossless restore from a timestamped backup snapshot
+  backups                              List all available rollback snapshots
+  doctor [--json]                      Audit MCP executables, Skill vault integrity, client config syntax & backups
+  verify [--probe-mcp <id>]            Run live end-to-end MCP gateway verification (L0->L1->L2->L3)
+
+${C.bold}Palace Management:${C.reset}
+  search <query> [--room <id>]         Test bilingual BM25 + synonym search across all rooms
+  pin <id> / unpin <id>                Promote to Hot Pocket (native) or return to Memory Palace vault
+  move <id> <room-id>                  Move a Skill or MCP server into another room
+  add <local-skill-dir> [--room <id>]  Import a local Skill folder directly into the Palace Vault
+  watch                                Real-time auto-ingest watcher for newly installed Skills & MCPs
+
+${C.bold}Runtime & UI:${C.reset}
+  serve                                Run as stdio MCP server (mounted by AI clients)
+  ui [--port 4789] [--no-open]         Launch interactive local 2D Memory Palace Web UI
+`);
+}
+
+async function main() {
+  const { command, args, flags } = parseArgs(process.argv.slice(2));
+
+  if (command === "help" || flags.help || flags.h) {
+    printHelp();
+    return;
+  }
+
+  if (command === "serve") {
+    await startPalaceStdioServer({
+      onBeforeRequest: () => autoIngestIfNeeded()
+    });
+    return;
+  }
+
+  if (command === "scan") {
+    const clients = parseClientsFlag(flags.clients);
+    const res = await scanAllClients({ clients, save: flags["no-save"] !== true });
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    printAuditBanner(res.state, res.audit, res.detectedClients);
+    console.log(
+      `${C.green}✓${C.reset} Scan complete. Newly indexed: ${res.newlyDiscoveredSkills.length} skill(s), ${res.newlyDiscoveredMcps.length} MCP server(s).`
+    );
+    console.log(
+      `${C.dim}Tip: Run \`palace apply --dry-run\` to inspect exact changes before modifying any client config.${C.reset}`
+    );
+    return;
+  }
+
+  if (command === "status") {
+    const state = await loadPalaceState();
+    const detected = getAllClientAdapters()
+      .filter((a) => a.isInstalled())
+      .map((a) => a.id);
+    const audit = computeTokenAudit(state, detected);
+    if (flags.json) {
+      console.log(JSON.stringify({ detectedClients: detected, audit, state }, null, 2));
+      return;
+    }
+    printAuditBanner(state, audit, detected);
+    return;
+  }
+
+  if (command === "init" || command === "apply") {
+    const clients = parseClientsFlag(flags.clients);
+    const dryRun = Boolean(flags["dry-run"]) || (command === "init" && flags.yes !== true && flags.y !== true);
+    const preserveCompat = Boolean(flags["preserve-headless-compat"]);
+
+    if (preserveCompat && !dryRun) {
+      const cfg = await loadPalaceConfig();
+      cfg.preserveHeadlessMcpCompat = true;
+      await savePalaceConfig(cfg);
+    }
+
+    const report = await applyPalace({
+      clients,
+      dryRun,
+      archiveSkills: flags["no-archive-skills"] !== true,
+      pruneMcps: flags["no-prune-mcps"] !== true,
+      preserveHeadlessMcpCompat: preserveCompat || undefined,
+      reason: command === "init" ? "palace-init" : "palace-apply"
+    });
+
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+
+    const state = await loadPalaceState();
+    const detected = report.clientPreviews.filter((p) => p.detected).map((p) => p.client);
+    printAuditBanner(state, report.audit, detected);
+
+    console.log(
+      dryRun
+        ? `${C.yellow}${C.bold}[DRY-RUN PREVIEW]${C.reset} No files were modified.`
+        : `${C.green}${C.bold}[APPLIED]${C.reset} Backup snapshot ID: ${C.bold}${report.backupId}${C.reset}`
+    );
+    console.log(
+      `  Skills to Vault  : ${report.skillsToVault.length} (Kept Pinned in Hot Pocket: ${report.skillsKeptPinned.length})`
+    );
+    for (const p of report.clientPreviews) {
+      console.log(
+        `  Client ${C.cyan}${p.client.padEnd(11)}${C.reset}: +MCP[${p.mcpsAdded.join(",") || "existing"}] pruned[${p.mcpsPruned.length}] keptPinned[${p.mcpsKeptPinned.length}] ruleUpdated=${p.ruleUpdated}`
+      );
+    }
+    if (dryRun) {
+      console.log(
+        `\n${C.bold}Ready to activate?${C.reset} Run: ${C.green}palace apply${C.reset} (add ${C.dim}--preserve-headless-compat${C.reset} to keep Codex/DSH native MCP entries intact for scripts).`
+      );
+    } else {
+      console.log(
+        `\n${C.dim}Rollback anytime with: palace restore ${report.backupId}${C.reset}`
+      );
+    }
+    return;
+  }
+
+  if (command === "doctor") {
+    const clients = parseClientsFlag(flags.clients);
+    const report = await runPalaceDoctor(clients);
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log("");
+    console.log(
+      `${C.bold}${report.healthy ? C.green : C.red}🩺 SkillPalace Doctor — ${report.healthy ? "HEALTHY" : "ISSUES FOUND"}${C.reset}`
+    );
+    console.log(
+      `  Skills  : ${report.summary.skillsChecked} checked (${report.summary.skillsBroken} broken)`
+    );
+    console.log(
+      `  MCPs    : ${report.summary.mcpsChecked} checked (${report.summary.mcpsBroken} missing path / invalid)`
+    );
+    console.log(
+      `  Clients : ${report.summary.clientsValid}/${report.summary.clientsChecked} configs valid | Backups: ${report.summary.backupsAvailable}`
+    );
+    if (report.issues.length > 0) {
+      console.log("");
+      for (const issue of report.issues) {
+        const badge =
+          issue.severity === "error"
+            ? `${C.red}[ERROR]${C.reset}`
+            : issue.severity === "warn"
+              ? `${C.yellow}[WARN]${C.reset}`
+              : `${C.cyan}[INFO]${C.reset}`;
+        console.log(`  ${badge} (${issue.category}) ${C.bold}${issue.target}${C.reset}: ${issue.message}`);
+        console.log(`         ${C.dim}Fix: ${issue.suggestion}${C.reset}`);
+      }
+    }
+    console.log("");
+    if (!report.healthy) process.exitCode = 1;
+    return;
+  }
+
+  if (command === "verify") {
+    const probeToolArgs =
+      typeof flags["probe-args"] === "string"
+        ? (JSON.parse(flags["probe-args"]) as Record<string, unknown>)
+        : undefined;
+    const report = await runPalaceVerify({
+      probeMcpId: typeof flags["probe-mcp"] === "string" ? flags["probe-mcp"] : undefined,
+      probeToolName: typeof flags["probe-tool"] === "string" ? flags["probe-tool"] : undefined,
+      probeToolArgs,
+      probeSkillId: typeof flags["probe-skill"] === "string" ? flags["probe-skill"] : undefined
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log("");
+    console.log(
+      `${C.bold}${report.allPassed ? C.green : C.red}🧪 SkillPalace Live E2E Verification — ${report.allPassed ? "ALL PASSED" : "FAILED"}${C.reset}`
+    );
+    for (const c of report.checks) {
+      const icon = c.passed ? `${C.green}✔${C.reset}` : `${C.red}✖${C.reset}`;
+      console.log(`  ${icon} ${C.bold}${c.name}${C.reset} ${C.dim}(${c.elapsedMs}ms)${C.reset}`);
+      console.log(`      ${c.detail}`);
+    }
+    console.log("");
+    if (!report.allPassed) process.exitCode = 1;
+    return;
+  }
+
+  if (command === "backups") {
+    const backups = await listBackups();
+    if (backups.length === 0) {
+      console.log("No backups found.");
+      return;
+    }
+    for (const b of backups) {
+      console.log(
+        `${C.cyan}${b.id}${C.reset}  ${b.createdAt}  reason=${b.reason}  entries=${b.entries.length}  clients=[${b.clients.join(",")}]`
+      );
+    }
+    return;
+  }
+
+  if (command === "restore") {
+    const res = await restoreBackup(args[0]);
+    const state = await loadPalaceState();
+    state.managedClients = [];
+    for (const s of Object.values(state.skills)) {
+      s.vaulted = false;
+      if (s.originalPaths[0]) s.activePath = s.originalPaths[0];
+    }
+    await savePalaceState(state);
+    console.log(
+      `${C.green}✓${C.reset} Restored snapshot ${C.bold}${res.manifest.id}${C.reset}: ${res.restoredFiles} config file(s), ${res.restoredSkills} skill directory(ies).`
+    );
+    return;
+  }
+
+  if (command === "search") {
+    const query = args.join(" ").trim();
+    if (!query) {
+      console.error("Usage: palace search <query>");
+      process.exitCode = 1;
+      return;
+    }
+    const [state, config, usage] = await Promise.all([
+      loadPalaceState(),
+      loadPalaceConfig(),
+      loadUsageMemory()
+    ]);
+    const hits = searchPalace(state, query, {
+      room: typeof flags.room === "string" ? flags.room : undefined,
+      limit: typeof flags.limit === "string" ? Number(flags.limit) : 10,
+      config,
+      usage
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(hits, null, 2));
+      return;
+    }
+    console.log(`${C.cyan}🔍 Search: "${query}" (${hits.length} hits)${C.reset}`);
+    for (const h of hits) {
+      console.log(
+        `  [${h.itemType.toUpperCase().padEnd(8)}] ${C.bold}${h.id}${C.reset} (${h.room}) score=${h.score} — ${h.description.slice(0, 90)}`
+      );
+    }
+    return;
+  }
+
+  if (command === "pin" || command === "unpin") {
+    const id = args[0];
+    if (!id) {
+      console.error(`Usage: palace ${command} <skill-or-mcp-id>`);
+      process.exitCode = 1;
+      return;
+    }
+    const res = await setPinStatus(id, command === "pin");
+    console.log(
+      `${C.green}✓${C.reset} ${res.kind.toUpperCase()} "${res.id}" pinned=${res.pinned}`
+    );
+    return;
+  }
+
+  if (command === "move") {
+    const [id, room] = args;
+    if (!id || !room) {
+      console.error("Usage: palace move <skill-or-mcp-id> <room-id>");
+      process.exitCode = 1;
+      return;
+    }
+    const res = await moveItemToRoom(id, room);
+    console.log(`${C.green}✓${C.reset} Moved ${res.kind} "${res.id}" → room "${res.room}"`);
+    return;
+  }
+
+  if (command === "add") {
+    const src = args[0];
+    if (!src) {
+      console.error("Usage: palace add <local-skill-dir> [--room <room-id>]");
+      process.exitCode = 1;
+      return;
+    }
+    const rec = await addLocalSkillToPalace(src, {
+      room: typeof flags.room === "string" ? flags.room : undefined
+    });
+    console.log(
+      `${C.green}✓${C.reset} Added skill "${rec.id}" → room "${rec.room}" (vault: ${rec.activePath})`
+    );
+    return;
+  }
+
+  if (command === "watch") {
+    const handle = await startPalaceWatcher();
+    process.once("SIGINT", () => {
+      handle.close();
+      process.exit(0);
+    });
+    process.once("SIGTERM", () => {
+      handle.close();
+      process.exit(0);
+    });
+    return;
+  }
+
+  if (command === "ui") {
+    const port = typeof flags.port === "string" ? Number(flags.port) : 4789;
+    // Ensure fresh scan if palace has not been scanned yet
+    const st = await loadPalaceState();
+    if (Object.keys(st.skills).length === 0 && Object.keys(st.mcpServers).length === 0) {
+      await scanAllClients({ save: true });
+    }
+    const srv = await startPalaceUiServer(port);
+    console.log(`${C.green}🏛️  SkillPalace Web UI running at:${C.reset} ${C.bold}${srv.url}${C.reset}`);
+    if (!flags["no-open"]) {
+      openBrowser(srv.url);
+    }
+    process.once("SIGINT", async () => {
+      await srv.close();
+      process.exit(0);
+    });
+    return;
+  }
+
+  console.error(`${C.red}Unknown command: ${command}${C.reset}`);
+  printHelp();
+  process.exitCode = 1;
+}
+
+main().catch((err) => {
+  console.error(`${C.red}SkillPalace Error:${C.reset}`, err instanceof Error ? err.message : err);
+  process.exitCode = 1;
+});

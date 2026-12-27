@@ -1,0 +1,198 @@
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parse as parseToml } from "smol-toml";
+import YAML from "yaml";
+import { getAllClientAdapters } from "../adapters/clients.js";
+import { RULE_START_MARKER } from "../adapters/types.js";
+import { loadPalaceState } from "../core/store.js";
+import type { ClientId } from "../core/types.js";
+import { listBackups } from "./backup.js";
+
+export interface DoctorIssue {
+  severity: "error" | "warn" | "info";
+  category: "mcp" | "skill" | "client-config" | "backup";
+  target: string;
+  message: string;
+  suggestion: string;
+}
+
+export interface DoctorReport {
+  checkedAt: string;
+  healthy: boolean;
+  summary: {
+    skillsChecked: number;
+    skillsBroken: number;
+    mcpsChecked: number;
+    mcpsBroken: number;
+    clientsChecked: number;
+    clientsValid: number;
+    backupsAvailable: number;
+  };
+  issues: DoctorIssue[];
+}
+
+function looksAbsolutePath(p: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("/");
+}
+
+/**
+ * Comprehensive health check across all Skills, MCP executable paths, client configs, and backups.
+ */
+export async function runPalaceDoctor(clients?: ClientId[]): Promise<DoctorReport> {
+  const state = await loadPalaceState();
+  const issues: DoctorIssue[] = [];
+
+  // 1. Skills physical integrity
+  const skills = Object.values(state.skills);
+  let skillsBroken = 0;
+  for (const s of skills) {
+    const md = join(s.activePath, "SKILL.md");
+    if (!existsSync(md)) {
+      skillsBroken += 1;
+      issues.push({
+        severity: "error",
+        category: "skill",
+        target: s.id,
+        message: `SKILL.md not found at ${md}`,
+        suggestion: "Run `palace scan` or `palace restore` to reconcile missing skill files."
+      });
+    }
+  }
+
+  // 2. MCP executable & script path integrity
+  const mcps = Object.values(state.mcpServers);
+  let mcpsBroken = 0;
+  for (const m of mcps) {
+    if (m.transport.type === "stdio") {
+      const cmd = m.transport.command;
+      let broken = false;
+      if (looksAbsolutePath(cmd) && !existsSync(cmd)) {
+        broken = true;
+        issues.push({
+          severity: "warn",
+          category: "mcp",
+          target: m.id,
+          message: `Executable path does not exist: ${cmd} (from ${m.sourceClients.join(", ") || "manual"})`,
+          suggestion: `Reinstall the tool backing "${m.id}" or remove this stale entry from its source client config.`
+        });
+      }
+      for (const arg of m.transport.args || []) {
+        if (!looksAbsolutePath(arg)) continue;
+        // Skip compound shell command strings (e.g. "C:\...\node.exe C:\...\script.mjs") where tokens individually exist
+        if (existsSync(arg)) continue;
+        const firstToken = arg.split(/\s+/)[0];
+        if (arg.includes(" ") && looksAbsolutePath(firstToken) && existsSync(firstToken)) {
+          continue;
+        }
+        broken = true;
+        issues.push({
+          severity: "warn",
+          category: "mcp",
+          target: m.id,
+          message: `Referenced script/file path does not exist: ${arg}`,
+          suggestion: `Verify the script path for MCP "${m.id}" before invoking.`
+        });
+        break;
+      }
+      if (broken) mcpsBroken += 1;
+    } else if (!/^https?:\/\//i.test(m.transport.url)) {
+      mcpsBroken += 1;
+      issues.push({
+        severity: "error",
+        category: "mcp",
+        target: m.id,
+        message: `Invalid HTTP/SSE URL: ${m.transport.url}`,
+        suggestion: "Fix the MCP server URL."
+      });
+    }
+  }
+
+  // 3. Installed client configuration syntax & registration audit
+  const adapters = getAllClientAdapters().filter(
+    (a) => a.isInstalled() && (!clients || clients.length === 0 || clients.includes(a.id))
+  );
+  let clientsValid = 0;
+
+  for (const a of adapters) {
+    const cfgPath = a.getMcpConfigPath();
+    const rulePath = a.getRuleFilePath();
+    let ok = true;
+
+    if (existsSync(cfgPath)) {
+      try {
+        const raw = await readFile(cfgPath, "utf8");
+        if (cfgPath.endsWith(".json")) {
+          JSON.parse(raw);
+        } else if (cfgPath.endsWith(".toml")) {
+          parseToml(raw);
+        } else if (cfgPath.endsWith(".yml") || cfgPath.endsWith(".yaml")) {
+          YAML.parse(raw);
+        }
+
+        if (state.managedClients.includes(a.id) && !raw.includes("skill-palace")) {
+          ok = false;
+          issues.push({
+            severity: "error",
+            category: "client-config",
+            target: a.id,
+            message: `Managed client config ${cfgPath} is missing skill-palace MCP entry.`,
+            suggestion: `Run \`palace apply --clients ${a.id}\` to re-register.`
+          });
+        }
+      } catch (err) {
+        ok = false;
+        issues.push({
+          severity: "error",
+          category: "client-config",
+          target: a.id,
+          message: `Syntax error in ${cfgPath}: ${err instanceof Error ? err.message : String(err)}`,
+          suggestion: "Run `palace restore` immediately to restore the last known-good snapshot."
+        });
+      }
+    }
+
+    if (state.managedClients.includes(a.id)) {
+      if (!existsSync(rulePath) || !(await readFile(rulePath, "utf8")).includes(RULE_START_MARKER)) {
+        issues.push({
+          severity: "warn",
+          category: "client-config",
+          target: a.id,
+          message: `Cross-window anti-amnesia rule block missing in ${rulePath}.`,
+          suggestion: `Run \`palace apply --clients ${a.id}\` to re-inject.`
+        });
+      }
+    }
+
+    if (ok) clientsValid += 1;
+  }
+
+  // 4. Backup snapshots check
+  const backups = await listBackups();
+  if (state.managedClients.length > 0 && backups.length === 0) {
+    issues.push({
+      severity: "warn",
+      category: "backup",
+      target: "backups",
+      message: "Managed clients exist but no rollback snapshots found.",
+      suggestion: "Always apply via `palace apply` so automatic snapshots are recorded."
+    });
+  }
+
+  const hasFatal = issues.some((i) => i.severity === "error");
+
+  return {
+    checkedAt: new Date().toISOString(),
+    healthy: !hasFatal,
+    summary: {
+      skillsChecked: skills.length,
+      skillsBroken,
+      mcpsChecked: mcps.length,
+      mcpsBroken,
+      clientsChecked: adapters.length,
+      clientsValid,
+      backupsAvailable: backups.length
+    },
+    issues
+  };
+}
