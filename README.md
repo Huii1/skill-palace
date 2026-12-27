@@ -107,14 +107,22 @@ Drop an optional `.palace.json` into any project root so agents automatically pr
 4. **Vivid Mnemonic Hooks**: Attach memorable, high-contrast imagery & trigger cues to rooms, Skills, and MCPs — boosting human recall while directly feeding SkillPalace's bilingual BM25 ranking.
 5. **Spaced Repetition & Recall Drills**: Ebbinghaus-inspired memory decay tracking (`Hot / Warm / Dusty`) plus interactive AI recall drills that verify Top-3 retrieval accuracy and let you patch weak triggers in one click.
 
+## ⚡ Neural Reflex Hooks & Self-Evolution (v1.1)
+
+- **Zero-Reminder Auto-Trigger (`palace hooks install`)**: Installs a `<15ms` local lifecycle hook into Antigravity (`PreInvocation`, gated on `invocationNum === 0`) and Claude Code (`UserPromptSubmit`). Ordinary chitchat receives 0 interference; domain tasks immediately fire a compact reflex nudge pointing the AI straight to the right Memory Palace room & tools so it never "wings it" or forgets in long chats.
+- **GitHub Self-Evolution Scout (`palace_scout` / `palace scout` / `palace evolve`)**: When your local palace lacks a capability (or when you ask for better plugins), SkillPalace searches top-starred GitHub MCP servers & Agent Skills, compares them against your local rooms, and lets you run `palace evolve <owner/repo>` (or click **收入宫殿** in `palace ui`) to clone, classify, and vault new Skills automatically.
+
 ## CLI Reference
 
 | Command | Description |
 | :--- | :--- |
 | `palace scan` | Scan all installed clients, classify capabilities, print Token Audit |
 | `palace status` | Show current rooms, Hot Pocket items, and Token savings |
-| `palace ui [--port 4789]` | Open local interactive SVG Memory Palace Workbench (physical drag-drop, edge auto-scroll, 3 architectures, routes, recall drills) |
+| `palace ui [--port 4789]` | Open local interactive SVG Memory Palace Workbench (physical drag-drop, edge auto-scroll, 3 architectures, routes, recall drills, GitHub Scout tab) |
 | `palace apply [--dry-run]` | Snapshot-backup and activate SkillPalace across detected clients (`--preserve-headless-compat` preserves Codex/DSH native MCPs for scripts) |
+| `palace hooks install\|remove` | Install or remove `<15ms` Neural Reflex hooks for Antigravity & Claude Code |
+| `palace scout <query>` | Search GitHub for top-starred Skills & MCPs and compare against your local Palace |
+| `palace evolve <owner/repo>` | Import a GitHub Skill repository directly into the right Palace Vault room |
 | `palace doctor` | Audit broken MCP executable paths, missing Skill files, client config syntax, and backup health |
 | `palace verify [--probe-mcp <id>]` | Run live end-to-end stdio MCP verification (L0 → L1 → L2 → L3 lazy downstream execution) |
 | `palace restore [backup-id]` | Restore config files and Skill folders byte-for-byte from snapshot |
@@ -123,7 +131,7 @@ Drop an optional `.palace.json` into any project root so agents automatically pr
 | `palace move <id> <room>` | Move a Skill or MCP server to another room |
 | `palace add <skill-dir>` | Import a local Skill directly into the Palace Vault |
 | `palace watch` | Run real-time debounced filesystem watcher for auto-ingest |
-| `palace serve` | Run as stdio MCP server (7 compact meta-tools, `< 750 tokens`) |
+| `palace serve` | Run as stdio MCP server (8 compact meta-tools including `palace_scout`) |
 
 ---
 

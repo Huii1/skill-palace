@@ -8,6 +8,7 @@ import {
   ListToolsRequestSchema
 } from "@modelcontextprotocol/sdk/types.js";
 import { searchPalace } from "../core/search.js";
+import { scoutGitHubCapabilities } from "../core/scout.js";
 import {
   extractFrontmatter,
   listSkillSubFiles,
@@ -247,6 +248,30 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
                 description: "Optional journey/route ID to walk step-by-step"
               }
             }
+          }
+        },
+        {
+          name: "palace_scout",
+          description:
+            "Self-Evolution Scout: search GitHub for top-starred open-source Agent Skills and MCP servers matching a task, compare against your local Memory Palace, and recommend upgrades.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              query: {
+                type: "string",
+                description: "Domain, workflow, or capability to scout on GitHub (Chinese or English)"
+              },
+              kind: {
+                type: "string",
+                enum: ["all", "mcp", "skill"],
+                description: "Filter GitHub search by MCP servers, Skills, or both (default all)"
+              },
+              limit: {
+                type: "number",
+                description: "Max GitHub candidates to return (default 6, max 12)"
+              }
+            },
+            required: ["query"]
           }
         }
       ]
@@ -635,6 +660,45 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
         if (st.mcpServers.length > 0) lines.push(`- MCPs: \`${st.mcpServers.join("`, `")}\``);
         lines.push("");
       }
+      return textResult(lines.join("\n"));
+    }
+
+    if (name === "palace_scout") {
+      const query = String(args.query || "").trim();
+      if (!query) return textResult("Missing required parameter: query", true);
+      const report = await scoutGitHubCapabilities(query, state, {
+        kind: (args.kind as "all" | "mcp" | "skill") || "all",
+        limit: typeof args.limit === "number" ? args.limit : 6
+      });
+
+      const lines = [
+        `# 🧬 SkillPalace GitHub Evolution Scout: "${report.query}"`,
+        `Search terms: \`${report.searchKeywords}\``,
+        `> ${report.evolutionAdvice}`,
+        ""
+      ];
+      if (report.localMatches.length > 0) {
+        lines.push("## Local Palace Existing Matches");
+        for (const h of report.localMatches.slice(0, 3)) {
+          lines.push(`- [${h.itemType.toUpperCase()}] \`${h.id}\` (room: \`${h.room}\`, score: ${h.score})`);
+        }
+        lines.push("");
+      }
+      lines.push(`## GitHub High-Star Candidates (${report.githubCandidates.length})`);
+      if (report.githubCandidates.length === 0) {
+        lines.push("- No candidates returned." + (report.warning ? ` (${report.warning})` : ""));
+      } else {
+        for (const c of report.githubCandidates) {
+          const status = c.alreadyInPalace ? " [ALREADY IN PALACE]" : " [NEW]";
+          lines.push(
+            `- **[${c.kind.toUpperCase()}] ${c.fullName}** (★${c.stars})${status} → suggested room: \`${c.suggestedRoom}\`\n` +
+              `  ${c.description || "(no description)"}\n` +
+              `  URL: ${c.url} | Install: \`${c.installHint}\``
+          );
+        }
+      }
+      lines.push("");
+      lines.push("Tip: Ask the user before running `palace evolve <owner/repo>` to permanently import a Skill repo into the Memory Palace.");
       return textResult(lines.join("\n"));
     }
 

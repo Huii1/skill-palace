@@ -384,7 +384,7 @@ export function renderPalaceUiHtml(): string {
 
     .tabs-bar {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       border-bottom: 1px solid var(--line-strong);
       background: var(--surface-alt);
       flex-shrink: 0;
@@ -796,10 +796,11 @@ export function renderPalaceUiHtml(): string {
     <!-- Right Independently Scrollable Drawer -->
     <aside class="drawer-pane">
       <nav class="tabs-bar">
-        <button class="tab-btn active" data-tab="room" onclick="switchTab('room')">🏛️ 房间档案</button>
-        <button class="tab-btn" data-tab="journeys" onclick="switchTab('journeys')">🧭 巡殿路线</button>
-        <button class="tab-btn" data-tab="review" onclick="switchTab('review')">🎯 复习演练</button>
-        <button class="tab-btn" data-tab="locate" onclick="switchTab('locate')">🔍 双语定位</button>
+        <button class="tab-btn active" data-tab="room" onclick="switchTab('room')">🏛️ 房间</button>
+        <button class="tab-btn" data-tab="journeys" onclick="switchTab('journeys')">🧭 路线</button>
+        <button class="tab-btn" data-tab="review" onclick="switchTab('review')">🎯 复习</button>
+        <button class="tab-btn" data-tab="locate" onclick="switchTab('locate')">🔍 定位</button>
+        <button class="tab-btn" data-tab="scout" onclick="switchTab('scout')">🧬 进化</button>
       </nav>
       <div class="drawer-scroll" id="drawerScroll"></div>
     </aside>
@@ -1194,6 +1195,7 @@ export function renderPalaceUiHtml(): string {
       if (ACTIVE_TAB === "room") renderRoomTab(box);
       else if (ACTIVE_TAB === "journeys") renderJourneysTab(box);
       else if (ACTIVE_TAB === "review") renderReviewTab(box);
+      else if (ACTIVE_TAB === "scout") renderScoutTab(box);
       else renderLocateTab(box);
     }
 
@@ -1438,6 +1440,63 @@ export function renderPalaceUiHtml(): string {
             "</div>"
         )
         .join("");
+    }
+
+    function renderScoutTab(box) {
+      box.innerHTML =
+        '<h3 style="margin:0 0 8px;font-family:var(--font-display);font-size:17px;">🧬 GitHub 全网进化侦察兵（自我迭代宫殿）</h3>' +
+        '<div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;">实时检索 GitHub 高星 MCP Server 与 Agent Skills，对比本地记忆宫殿空缺，支持一键将 Skill 仓库收入冷库并自动归房。</div>' +
+        '<div class="filter-row">' +
+          '<input id="scoutInput" class="input" placeholder="例如：飞书多维表格 / Blender 3D / Playwright / 西门子 PLC..." />' +
+          '<button class="btn solid" onclick="runScoutSearch()">全网侦察</button>' +
+        "</div>" +
+        '<div id="scoutResults" style="margin-top:10px;"></div>';
+    }
+
+    async function runScoutSearch() {
+      const q = (document.getElementById("scoutInput")?.value || "").trim();
+      const box = document.getElementById("scoutResults");
+      if (!q) return;
+      box.innerHTML = '<div style="font-size:12.5px;color:var(--ink-muted);">正在并发检索 GitHub 高星 Skill 与 MCP 仓库...</div>';
+      try {
+        const rep = await api("/api/scout?q=" + encodeURIComponent(q));
+        let html = '<div class="mnemonic-plaque"><div class="mnemonic-head"><span>🧬 进化建议（搜索词：' + esc(rep.searchKeywords) + '）</span></div><div class="mnemonic-text">' + esc(rep.evolutionAdvice) + "</div></div>";
+        if (rep.githubCandidates.length === 0) {
+          html += '<div style="font-size:12.5px;color:var(--ink-muted);">未检索到高星候选仓库。</div>';
+        } else {
+          html += rep.githubCandidates
+            .map(
+              (c) =>
+                '<div class="cap-row">' +
+                  '<div class="cap-top">' +
+                    '<div class="cap-title-group"><span class="kind-stamp ' + c.kind + '">' + c.kind.toUpperCase() + '</span><a href="' + esc(c.url) + '" target="_blank" style="color:var(--ink);font-weight:700;text-decoration:none;">' + esc(c.fullName) + "</a></div>" +
+                    '<div class="cap-actions">' +
+                      '<span class="tag">★ ' + c.stars + "</span>" +
+                      (c.kind === "skill" && !c.alreadyInPalace
+                        ? '<button class="mini-btn active-pin" onclick="evolveRepo(\\'' + esc(c.fullName) + '\\', \\'' + esc(c.suggestedRoom) + '\\')">收入宫殿</button>'
+                        : '<span class="tag">' + (c.alreadyInPalace ? "已拥有" : c.suggestedRoom) + "</span>") +
+                    "</div>" +
+                  "</div>" +
+                  '<div class="cap-desc">' + esc(c.description || "(无简介)") + "</div>" +
+                "</div>"
+            )
+            .join("");
+        }
+        box.innerHTML = html;
+      } catch (err) {
+        box.innerHTML = '<div style="color:var(--signal);font-size:12.5px;">侦察失败：' + esc(err.message) + "</div>";
+      }
+    }
+
+    async function evolveRepo(repo, room) {
+      showToast("正在克隆并自动归房：" + repo + "...");
+      try {
+        const res = await api("/api/evolve", { method: "POST", body: JSON.stringify({ repo, room }) });
+        showToast("进化成功！已收入 " + res.importedSkills.length + " 个 Skill");
+        await loadData(true);
+      } catch (err) {
+        showToast("收入失败：" + err.message);
+      }
     }
 
     /* =====================================================================

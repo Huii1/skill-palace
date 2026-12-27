@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { getAllClientAdapters } from "./adapters/clients.js";
+import { runReflexHook } from "./core/reflex.js";
+import { evolveFromGitHubRepo, scoutGitHubCapabilities } from "./core/scout.js";
 import { searchPalace } from "./core/search.js";
 import {
   loadPalaceConfig,
@@ -14,6 +16,7 @@ import type { ClientId, PalaceState, TokenAuditSummary } from "./core/types.js";
 import { startPalaceStdioServer } from "./mcp/server.js";
 import { listBackups, restoreBackup } from "./sync/backup.js";
 import { runPalaceDoctor } from "./sync/doctor.js";
+import { manageReflexHooks } from "./sync/hooks.js";
 import {
   addLocalSkillToPalace,
   applyPalace,
@@ -126,7 +129,7 @@ function openBrowser(url: string) {
 
 function printHelp() {
   console.log(`
-${C.bold}${C.cyan}🏛️  SkillPalace (v1.0.0)${C.reset} — Memory Palace for AI Skills & MCP Servers
+${C.bold}${C.cyan}🏛️  SkillPalace (v1.1.0)${C.reset} — Memory Palace for AI Skills & MCP Servers
 
 ${C.bold}Usage:${C.reset}
   palace <command> [options]
@@ -149,6 +152,10 @@ ${C.bold}Palace Management:${C.reset}
   pin <id> / unpin <id>                Promote to Hot Pocket (native) or return to Memory Palace vault
   move <id> <room-id>                  Move a Skill or MCP server into another room
   add <local-skill-dir> [--room <id>]  Import a local Skill folder directly into the Palace Vault
+  scout <query> [--kind all|mcp|skill] Scout GitHub for top-starred Skills & MCPs and compare with your Palace
+  evolve <owner/repo> [--room <id>]    Import SKILL.md pack from a GitHub repo straight into the Palace Vault
+  hooks <install|remove> [--clients]   Install/remove Neural Reflex auto-trigger hooks (Antigravity & Claude Code)
+  reflex --client <antigravity|claude> Internal fast (<15ms) stdin/stdout hook runner
   watch                                Real-time auto-ingest watcher for newly installed Skills & MCPs
 
 ${C.bold}Runtime & UI:${C.reset}
@@ -162,6 +169,88 @@ async function main() {
 
   if (command === "help" || flags.help || flags.h) {
     printHelp();
+    return;
+  }
+
+  if (command === "reflex") {
+    const client = flags.client === "claude" ? "claude" : "antigravity";
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const output = await runReflexHook(client, Buffer.concat(chunks).toString("utf8"));
+    process.stdout.write(output);
+    return;
+  }
+
+  if (command === "scout") {
+    const query = args.join(" ").trim();
+    if (!query) {
+      console.error("Usage: palace scout <query> [--kind all|mcp|skill]");
+      process.exitCode = 1;
+      return;
+    }
+    const state = await loadPalaceState();
+    const report = await scoutGitHubCapabilities(query, state, {
+      kind: (typeof flags.kind === "string" ? flags.kind : "all") as "all" | "mcp" | "skill",
+      limit: typeof flags.limit === "string" ? Number(flags.limit) : 8
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log(`\n${C.bold}${C.cyan}🧬 SkillPalace GitHub Evolution Scout: "${report.query}"${C.reset}`);
+    console.log(`  Search terms : ${report.searchKeywords}`);
+    console.log(`  Advice       : ${C.green}${report.evolutionAdvice}${C.reset}\n`);
+    for (const c of report.githubCandidates) {
+      const badge = c.alreadyInPalace ? `${C.dim}[IN PALACE]${C.reset}` : `${C.yellow}[NEW]${C.reset}`;
+      console.log(
+        `  [${c.kind.toUpperCase().padEnd(5)}] ${C.bold}${c.fullName}${C.reset} (★${c.stars}) ${badge} → ${c.suggestedRoom}`
+      );
+      if (c.description) console.log(`          ${c.description.slice(0, 110)}`);
+      console.log(`          ${C.dim}${c.url}  |  ${c.installHint}${C.reset}`);
+    }
+    console.log("");
+    return;
+  }
+
+  if (command === "evolve") {
+    const repo = args[0];
+    if (!repo) {
+      console.error("Usage: palace evolve <owner/repo-or-github-url> [--room <room-id>]");
+      process.exitCode = 1;
+      return;
+    }
+    const res = await evolveFromGitHubRepo(repo, {
+      room: typeof flags.room === "string" ? flags.room : undefined
+    });
+    console.log(
+      `${C.green}✓${C.reset} Evolved Palace from ${C.bold}${res.repo}${C.reset}: imported ${res.importedSkills.length} skill(s):`
+    );
+    for (const s of res.importedSkills) {
+      console.log(`  - ${C.cyan}${s.id}${C.reset} → room "${s.room}" (${s.vaultPath})`);
+    }
+    return;
+  }
+
+  if (command === "hooks") {
+    const action = args[0] === "remove" ? "remove" : "install";
+    const clients = parseClientsFlag(flags.clients);
+    const report = await manageReflexHooks(action, {
+      clients,
+      dryRun: Boolean(flags["dry-run"])
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log(
+      `${C.green}✓${C.reset} Reflex Hooks ${action.toUpperCase()}` +
+        (report.backupId ? ` (backup snapshot: ${report.backupId})` : "")
+    );
+    for (const u of report.updatedClients) {
+      console.log(`  - ${C.cyan}${u.client}${C.reset}: ${u.filePath} (changed=${u.changed})`);
+    }
     return;
   }
 

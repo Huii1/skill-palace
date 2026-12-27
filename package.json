@@ -1,6 +1,6 @@
 {
   "name": "skill-palace",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Memory Palace architecture for AI Agents: classify, lazy-load, and orchestrate Skills & MCP servers across Antigravity, Codex, Claude Code, DSH, and Cursor — cutting startup context tokens by up to 95%+.",
   "keywords": [
     "mcp",

@@ -1,0 +1,205 @@
+import { searchPalace } from "./search.js";
+import { detectWorkspaceHint, loadPalaceConfig, loadPalaceState, loadUsageMemory } from "./store.js";
+import type { PalaceConfig, PalaceState, SearchHit, UsageMemory } from "./types.js";
+
+export interface ReflexDecision {
+  triggered: boolean;
+  mode: "none" | "local-hit" | "scout-explicit" | "scout-gap";
+  room?: string;
+  topHits: SearchHit[];
+  message: string;
+}
+
+const CHITCHAT_RE =
+  /^(好的|好|行|嗯|收到|谢谢|感谢|明白|了解|继续|可以|没问题|ok|okay|yes|no|thanks|thx|hi|hello|你好|在吗|试试|看看)[！!。.,，\s]*$/i;
+
+const EXPLICIT_SCOUT_RE =
+  /(找找?|搜一?搜|查一?查|推荐|有没有).{0,12}(更好的?|好用的?|现成的?|开源)?(插件|skill|mcp|工具|轮子)|(升级|迭代|扩充).{0,6}(宫殿|skill|mcp)|palace_scout/i;
+
+const ACTIONABLE_TECH_RE =
+  /(写|画|做|搭建|生成|开发|接入|集成|配置|调试|排查|分析|计算|选型|转换|爬取|剪辑|渲染|审图|排雷|逆向|测试|部署|自动化|build|create|generate|debug|integrate|automate|analyze)/i;
+
+const DOMAIN_SIGNAL_RE =
+  /(plc|博途|西门子|tia|s7|三菱|fx|codesys|mcgs|触摸屏|scada|上位机|原理图|强电|空开|变频|伺服|电机|modbus|opcua|股票|a股|基金|etf|持仓|排雷|财报|视频|口播|剪辑|字幕|remotion|hyperframes|小程序|微信|skyline|react|next|前端|ui|bigquery|gcp|spark|dbt|dataform|sql|postgres|supabase|逆向|漏洞|src|waf|bindiff|ig5|飞书|钉钉|blender|docker|k8s|kubernetes|playwright|notion|obsidian|jira|slack|figma|excel|pdf|ppt|cad|eplan)/i;
+
+const SPECIFIC_PLATFORM_CHECKS: Array<{ re: RegExp; matchWords: string[] }> = [
+  { re: /飞书|feishu|lark/i, matchWords: ["feishu", "lark", "飞书"] },
+  { re: /钉钉|dingtalk/i, matchWords: ["dingtalk", "钉钉"] },
+  { re: /blender/i, matchWords: ["blender"] },
+  { re: /kubernetes|k8s/i, matchWords: ["kubernetes", "k8s"] },
+  { re: /notion/i, matchWords: ["notion"] },
+  { re: /jira/i, matchWords: ["jira"] },
+  { re: /slack/i, matchWords: ["slack"] },
+  { re: /figma/i, matchWords: ["figma"] }
+];
+
+function hasMissingSpecificPlatform(prompt: string, hits: SearchHit[]): string | null {
+  for (const check of SPECIFIC_PLATFORM_CHECKS) {
+    if (!check.re.test(prompt)) continue;
+    const hitCoversIt = hits.slice(0, 3).some((h) => {
+      const hay = `${h.id} ${h.name} ${h.description}`.toLowerCase();
+      return check.matchWords.some((w) => hay.includes(w));
+    });
+    if (!hitCoversIt) {
+      return check.matchWords[0];
+    }
+  }
+  return null;
+}
+
+/**
+ * Evaluate a user prompt in <10ms to decide whether SkillPalace should fire
+ * a neural reflex reminder (local palace hit or GitHub self-evolution scout).
+ */
+export function evaluateReflex(
+  prompt: string,
+  state: PalaceState,
+  config: PalaceConfig,
+  usage: UsageMemory,
+  preferredRoom?: string
+): ReflexDecision {
+  const clean = (prompt || "").trim();
+  if (!clean || clean.length < 4 || clean.startsWith("/") || CHITCHAT_RE.test(clean)) {
+    return { triggered: false, mode: "none", topHits: [], message: "" };
+  }
+
+  const hits = searchPalace(state, clean, {
+    limit: 5,
+    config,
+    usage,
+    preferredRoom
+  });
+
+  const top = hits[0];
+  const topScore = top?.score || 0;
+
+  // Mode 1: User explicitly asked to look for better plugins/skills/MCPs online
+  if (EXPLICIT_SCOUT_RE.test(clean)) {
+    const localSummary =
+      hits.length > 0
+        ? `本地已有参考：${hits.slice(0, 3).map((h) => h.id).join(", ")}。`
+        : "本地宫殿暂未命中相关项。";
+    return {
+      triggered: true,
+      mode: "scout-explicit",
+      room: top?.room,
+      topHits: hits.slice(0, 4),
+      message:
+        `[SkillPalace 进化侦察触发] 用户希望查找外部/GitHub 更优插件或 Skill。${localSummary}` +
+        `请第一步调用 \`palace_scout(query)\` 检索 GitHub 高星开源 Skill/MCP 并对比本地宫殿；若发现优质方案，可询问用户是否执行 \`palace evolve <owner/repo>\` 一键收入宫殿自我迭代。`
+    };
+  }
+
+  // Mode 1.5: Specific external platform/product mentioned that local palace genuinely lacks
+  const missingPlatform = hasMissingSpecificPlatform(clean, hits);
+  if (missingPlatform) {
+    return {
+      triggered: true,
+      mode: "scout-gap",
+      topHits: hits.slice(0, 2),
+      message:
+        `[SkillPalace 进化雷达] 检测到你提到了「${missingPlatform}」，但本地记忆宫殿暂缺对应专属 Skill/MCP！` +
+        `请第一步调用 \`palace_scout("${clean.slice(0, 36)}")\` 侦察 GitHub 高星开源插件/Skill，若有现成好方案可推荐给用户并用 \`palace evolve\` 一键收入宫殿自我迭代！`
+    };
+  }
+
+  // Mode 2: Strong match in local Memory Palace (prevent model from winging it!)
+  if (top && topScore >= 14) {
+    const roomObj = state.rooms.find((r) => r.id === top.room);
+    const roomLabel = roomObj ? `${roomObj.id}(${roomObj.nameZh})` : top.room;
+    const picks = hits
+      .slice(0, 4)
+      .map((h) => `${h.itemType === "mcp" || h.itemType === "mcp_tool" ? "MCP:" : ""}${h.id}`)
+      .join(", ");
+
+    return {
+      triggered: true,
+      mode: "local-hit",
+      room: top.room,
+      topHits: hits.slice(0, 4),
+      message:
+        `[SkillPalace 神经反射] 命中「${roomLabel}」| 高匹配抽屉：${picks}。` +
+        `硬规则：严禁跳过宫殿凭空手写！第一步必须优先调 \`palace_draw_skill\` / \`palace_inspect_tool\` / \`palace_walk_route\` 抽取现成规范与工具提速；如发现本地工具仍有不足，可顺手调 \`palace_scout\` 查找 GitHub 更优升级方案。`
+    };
+  }
+
+  // Mode 3: Actionable domain task but local palace has a gap -> trigger Self-Evolution Scout radar
+  if (ACTIONABLE_TECH_RE.test(clean) && DOMAIN_SIGNAL_RE.test(clean) && topScore < 10) {
+    return {
+      triggered: true,
+      mode: "scout-gap",
+      topHits: hits.slice(0, 2),
+      message:
+        `[SkillPalace 进化雷达] 检测到专业领域任务，但本地记忆宫殿暂缺高匹配 Skill/MCP！` +
+        `请先调 \`palace_scout("${clean.slice(0, 40)}")\` 顺便侦察 GitHub 是否有成熟高星开源插件或 Skill 可用，若有好方案可先推荐给用户并支持一键收入宫殿迭代升级。`
+    };
+  }
+
+  return { triggered: false, mode: "none", topHits: hits.slice(0, 2), message: "" };
+}
+
+/**
+ * Runtime entrypoint invoked by Antigravity `PreInvocation` or Claude Code `UserPromptSubmit` hook.
+ * Reads stdin JSON, evaluates reflex in <15ms, and writes strict client-specific JSON to stdout.
+ */
+export async function runReflexHook(client: "antigravity" | "claude", stdinText: string): Promise<string> {
+  let payload: Record<string, unknown> = {};
+  try {
+    if (stdinText.trim()) {
+      payload = JSON.parse(stdinText) as Record<string, unknown>;
+    }
+  } catch {
+    return "{}";
+  }
+
+  if (client === "antigravity") {
+    // Antigravity PreInvocation fires before EVERY model call in a turn.
+    // Strictly gate on invocationNum === 0 so we only fire ONCE when the user submits a message!
+    const invNum = typeof payload.invocationNum === "number" ? payload.invocationNum : 0;
+    if (invNum !== 0) {
+      return "{}";
+    }
+  }
+
+  const prompt =
+    client === "antigravity"
+      ? String(payload.lastUserInput || payload.prompt || "")
+      : String(payload.prompt || payload.lastUserInput || "");
+
+  if (!prompt.trim()) return "{}";
+
+  const cwd = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
+  const [state, config, usage, hint] = await Promise.all([
+    loadPalaceState(),
+    loadPalaceConfig(),
+    loadUsageMemory(),
+    detectWorkspaceHint(cwd)
+  ]);
+
+  const decision = evaluateReflex(prompt, state, config, usage, hint?.defaultRoom);
+  if (!decision.triggered || !decision.message) {
+    return "{}";
+  }
+
+  if (client === "antigravity") {
+    // Strict protojson PreInvocationHookResult contract
+    return JSON.stringify({
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: decision.message
+          }
+        }
+      ],
+      terminationBehavior: ""
+    });
+  }
+
+  // Claude Code UserPromptSubmit hook contract
+  return JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: "UserPromptSubmit",
+      additionalContext: decision.message
+    }
+  });
+}

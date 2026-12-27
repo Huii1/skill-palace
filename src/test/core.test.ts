@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyCapability, DEFAULT_ROOMS, discoverAutoCombos } from "../core/classifier.js";
+import { evaluateReflex } from "../core/reflex.js";
+import { buildGitHubQueryTerms } from "../core/scout.js";
 import { searchPalace } from "../core/search.js";
-import { createDefaultState } from "../core/store.js";
+import { createDefaultConfig, createDefaultState, createDefaultUsage } from "../core/store.js";
 import { computeTokenAudit } from "../core/token-audit.js";
 
 test("classifier accurately categorizes bilingual domain capabilities and detects system bases", () => {
@@ -161,4 +163,27 @@ test("bilingual BM25 + synonym search finds cross-lingual skills and MCPs in <10
   assert.equal(audit.before.skillCount, 2);
   assert.equal(audit.before.mcpServerCount, 1);
   assert.ok(audit.before.totalStartupTokens > audit.after.totalStartupTokens);
+
+  // Neural Reflex Engine tests: chitchat = silent, domain match = local-hit, gap = scout-gap, explicit = scout-explicit
+  const cfg = createDefaultConfig();
+  const usage = createDefaultUsage();
+
+  const chatDec = evaluateReflex("好的，谢谢！", state, cfg, usage);
+  assert.equal(chatDec.triggered, false);
+
+  const hitDec = evaluateReflex("帮我画一个西门子博途1500电气程序", state, cfg, usage);
+  assert.equal(hitDec.triggered, true);
+  assert.equal(hitDec.mode, "local-hit");
+  assert.equal(hitDec.room, "industrial-automation");
+
+  const gapDec = evaluateReflex("帮我接入飞书多维表格做自动化", state, cfg, usage);
+  assert.equal(gapDec.triggered, true);
+  assert.equal(gapDec.mode, "scout-gap");
+  assert.ok(gapDec.message.includes("palace_scout"));
+
+  const explicitDec = evaluateReflex("帮我找找GitHub上有没有更好的视频剪辑插件", state, cfg, usage);
+  assert.equal(explicitDec.triggered, true);
+  assert.equal(explicitDec.mode, "scout-explicit");
+
+  assert.ok(buildGitHubQueryTerms("飞书多维表格").includes("feishu"));
 });

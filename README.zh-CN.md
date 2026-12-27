@@ -72,6 +72,11 @@ npx skill-palace restore
 4. **趣味夸张意象（Mnemonic Hooks）**：为每个房间和核心能力定制夸张画面记忆口诀，同时自动注入双语 BM25 检索加权，人机双重增强召回。
 5. **重复与复习（巡殿召回演练）**：内置艾宾浩斯遗忘衰减追踪与互动式召回演练，一键实测 AI 能否 Top-3 精准命中并动态延长复习周期。
 
+## ⚡ 神经反射钩子与全网自我进化（v1.1）
+
+- **永不犯懒的神经反射（`palace hooks install`）**：自动在 Antigravity（`PreInvocation`）与 Claude Code（`UserPromptSubmit`）安装 `<15ms` 本地轻量钩子——日常闲聊 0 干扰；一旦你提到专业领域，立刻触发条件反射把 AI 拍醒去抽对应殿堂的 Skill 与 MCP，聊 50 轮也不忘、永远不用你提醒。
+- **GitHub 自我迭代进化（`palace_scout` / `palace scout` / `palace evolve`）**：遇到本地宫殿空缺的新领域，或你随口想找更好的插件时，自动检索 GitHub 高星开源 Skill 与 MCP 并与本地宫殿对比，支持终端一行 `palace evolve <owner/repo>` 或在 `palace ui` 的「🧬 进化」标签页一键收入冷库并自动归房！
+
 ## 健康体检与真机自测命令
 
 ```bash

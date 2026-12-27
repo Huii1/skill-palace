@@ -64,17 +64,17 @@ export async function runPalaceVerify(options: VerifyOptions = {}): Promise<Veri
   }
 
   try {
-    await runCheck("Gateway Stdio Handshake & 7 Meta-Tools", async () => {
+    await runCheck("Gateway Stdio Handshake & 8 Meta-Tools", async () => {
       await client.connect(transport);
       const res = await client.listTools();
-      if (res.tools.length !== 7) {
-        throw new Error(`Expected 7 meta-tools, got ${res.tools.length}`);
+      if (res.tools.length !== 8) {
+        throw new Error(`Expected 8 meta-tools, got ${res.tools.length}`);
       }
       const enterTool = res.tools.find((t) => t.name === "palace_enter");
       if (!enterTool?.description?.includes("Valid rooms:")) {
         throw new Error("palace_enter description missing dynamic room list");
       }
-      return `Connected cleanly; 7 meta-tools exposed (${res.tools.map((t) => t.name).join(", ")})`;
+      return `Connected cleanly; 8 meta-tools exposed (${res.tools.map((t) => t.name).join(", ")})`;
     });
 
     await runCheck("L0 Palace Lobby Floorplan", async () => {

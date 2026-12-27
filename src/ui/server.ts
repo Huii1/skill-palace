@@ -9,6 +9,7 @@ import {
   generateDefaultJourneys,
   PALACE_ARCHITECTURES
 } from "../core/loci.js";
+import { evolveFromGitHubRepo, scoutGitHubCapabilities } from "../core/scout.js";
 import { searchPalace } from "../core/search.js";
 import {
   loadPalaceConfig,
@@ -132,6 +133,28 @@ export async function startPalaceUiServer(port = 4789): Promise<{
       if (req.method === "GET" && pathname === "/api/doctor") {
         const report = await runPalaceDoctor();
         sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/scout") {
+        const q = url.searchParams.get("q") || "";
+        const kind = (url.searchParams.get("kind") || "all") as "all" | "mcp" | "skill";
+        if (!q.trim()) {
+          sendJson(res, 400, { error: "Missing query parameter q" });
+          return;
+        }
+        const state = await loadPalaceState();
+        const report = await scoutGitHubCapabilities(q, state, { kind, limit: 8 });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/evolve") {
+        const body = await readJsonBody(req);
+        const repo = String(body.repo || "").trim();
+        const room = typeof body.room === "string" && body.room.trim() ? body.room.trim() : undefined;
+        const resObj = await evolveFromGitHubRepo(repo, { room });
+        sendJson(res, 200, resObj);
         return;
       }
 
