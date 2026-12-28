@@ -90,6 +90,7 @@ export async function injectRuleBlock(
   block: string,
   dryRun = false
 ): Promise<boolean> {
+  if (!block.trim()) return false;
   const existed = existsSync(ruleFilePath);
   const current = existed ? await readFile(ruleFilePath, "utf8") : "";
 

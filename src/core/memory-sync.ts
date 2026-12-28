@@ -47,9 +47,12 @@ function makeFingerprint(sourcePath: string, content: string): string {
 export async function importLegacyMemories(options: {
   includeClaude?: boolean;
   cwd?: string;
+  dryRun?: boolean;
   memoryDir?: string;
 } = {}): Promise<LegacyImportReport> {
-  const memoryDir = await ensureMemoryVaultDirs(options.memoryDir);
+  const memoryDir = options.dryRun
+    ? (options.memoryDir || (await resolveMemoryDir()))
+    : await ensureMemoryVaultDirs(options.memoryDir);
   const existing = await loadAllMemories(memoryDir);
   const existingFingerprints = new Set(
     existing.map((m) => m.originFingerprint).filter(Boolean) as string[]
@@ -86,6 +89,17 @@ export async function importLegacyMemories(options: {
     const title = h1 ? h1[1].trim() : basename(filePath, ".md");
     const clipped = raw.length > 6000 ? `${raw.slice(0, 6000)}\n\n...(imported & truncated)` : raw;
 
+    if (options.dryRun) {
+      existingFingerprints.add(fp);
+      imported.push({
+        source: filePath,
+        memoryId: "(dry-run)",
+        title,
+        tier: meta.tier
+      });
+      return;
+    }
+
     const { memory } = await saveMemory({
       title,
       content: clipped,
@@ -109,13 +123,14 @@ export async function importLegacyMemories(options: {
     });
   };
 
-  // 1. Claude Code native project memories: ~/.claude/projects/*/memory/*.md
+  // 1. Claude Code native project memories: ~/.claude/projects/*/memory/*.md (skip scratch sandboxes)
   if (options.includeClaude !== false) {
     const claudeProjectsDir = join(getUserHome(), ".claude", "projects");
     if (existsSync(claudeProjectsDir)) {
       const projDirs = await readdir(claudeProjectsDir, { withFileTypes: true }).catch(() => []);
       for (const ent of projDirs) {
         if (!ent.isDirectory()) continue;
+        if (/scratch-workspaces|temp|tmp/i.test(ent.name)) continue;
         const memSubDir = join(claudeProjectsDir, ent.name, "memory");
         if (!existsSync(memSubDir)) continue;
         const files = await readdir(memSubDir, { withFileTypes: true }).catch(() => []);

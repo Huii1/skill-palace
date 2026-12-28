@@ -4,7 +4,7 @@
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · [版本发布](https://github.com/Huii1/skill-palace/releases) · [功能许愿池 / 提建议](https://github.com/Huii1/skill-palace/issues/new?template=feature_request.yml)
 
-[![Release v2.0.0](https://img.shields.io/badge/release-v2.0.0-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v2.0.0)
+[![Release v2.1.0](https://img.shields.io/badge/release-v2.1.0-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v2.1.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20.0.0-38BDF8?style=flat-square)](https://nodejs.org)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%20%7C%20SSE%20%7C%20HTTP-8B5CF6?style=flat-square)](https://modelcontextprotocol.io)
@@ -67,13 +67,13 @@ palace restore
 
 ---
 
-## 🏛️ 六大核心黑科技（v2.0.0 三位一体大进化）
+## 🏛️ 六大核心黑科技（v2.1.0 深度打磨与全真测试版）
 
-0. **🧠 跨 Agent 共享记忆与生物防遗忘引擎（v2.0 重磅新增）**：
-   - **同文件夹无缝跨端接力**：在 Antigravity 聊到一半切去 Claude Code / DSH / Codex / Cursor，同目录直接接着问即可接上最新项目交接单与避坑教训，跨项目严格隔离绝不串味；
-   - **Obsidian 原生明文 + Git 时光机**：所有记忆以带 YAML Frontmatter 与 `[[双链]]` 的明文 Markdown 存于 `~/.skill-palace/memory/`（零外部数据库依赖），在 Obsidian 手改 1 秒热重载全网生效，支持 `palace memory import` 无损吸纳存量记忆与 `palace memory sync` 一键 Git 跨机同步；
-   - **四层抗遗忘 + Supersede 取代链**：`evergreen`（常青铁律永不衰减）/ `room`（房间领域经验）/ `project`（项目专属交接单）/ `episodic`（情景日志按艾宾浩斯曲线衰减、高频召回自动强化晋升）；新决策自动取代旧记忆并保留历史链，绝不新旧打架；
-   - **零额外费用三通道防遗忘**：`<15ms` 神经反射自动召回交接单与相关记忆（带会话级去重，后台唤醒不刷屏）+ `Stop`/`PreCompact` 零费用自动留底 + 仅新增 3 个高内聚 MCP 工具（`palace_remember` / `palace_recall` / `palace_memory_manage`）+ Web UI 独立 **「🧠 记忆」中枢**与 `palace ui --daemon` 独立后台常驻。
+0. **🧠 跨 Agent 共享记忆与生物防遗忘引擎（v2.1 深度加固）**：
+   - **同文件夹无缝跨端接力 + 严苛跨项目零串味**：无论是 `project` 交接单还是 `episodic` 自动留底，只要绑定了项目目录即严格隔离绝不串味；同一窗口任意轮次追问“刚才做了什么 / 继续上次进度”均可精准召回当前项目最新交接单；
+   - **高信噪比零费用留底**：自动剥离 `/plan`/`/goal`/`/compact` 斜杠命令，`Stop` 钩子仅记录近 15 分钟真实改动文件与有效技术进展，彻底杜绝垃圾留底；
+   - **Obsidian 原生明文 + Git 时光机 + Windows 并发重试**：所有记忆存于 `~/.skill-palace/memory/`，在 Obsidian 手改 1 秒热重载，多 Agent 并发写自动退避防锁冲突，支持 `palace memory import --dry-run`（自动跳过临时沙箱）与 `palace memory sync`；
+   - **四层抗遗忘 + Supersede 取代链 + 完整删除治理**：新增 Web UI / MCP / CLI 永久删除与可视化「🔄 新决定取代」弹窗，并自动消除 Antigravity + Gemini CLI 双份 `GEMINI.md` 重复规则（每轮再省 ~250 tokens）。
 1. **L0 → L3 渐进式按需抽取 + 懒加载进程池**：
    - **随身热装（Hot Pocket）**：高频底层插件（如 `agy-fast` 等）自动识别保护，原生直连不进冷库，支持 `palace pin / unpin` 随时升降级；
    - **L0 ~ L2 按需抽取**：全机客户端只挂 **1 个**极简网关（12 个元工具，覆盖 Skills + MCP + Shared Memory），离线毫秒级 **BM25 + 中英双语同义词 + 使用记忆**精准定位，按需只读单本 `SKILL.md` 片段或单个工具 Schema；

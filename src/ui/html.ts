@@ -1315,6 +1315,7 @@ export function renderPalaceUiHtml(): string {
               (m.status === "active"
                 ? '<button class="mini-btn" onclick="memoryAction(\\'' + esc(m.id) + '\\', \\'archive\\')">归档</button>'
                 : '<button class="mini-btn active-pin" onclick="memoryAction(\\'' + esc(m.id) + '\\', \\'restore\\')">恢复</button>') +
+              '<button class="mini-btn" onclick="deleteMemoryUi(\\'' + esc(m.id) + '\\', \\'' + esc(m.title) + '\\')" title="永久删除此记忆文件">🗑️</button>' +
             '</div>' +
           '</div>' +
           '<div class="cap-desc">' + esc(preview) + (m.content.length > 130 ? "…" : "") + '</div>' +
@@ -1466,8 +1467,10 @@ export function renderPalaceUiHtml(): string {
         "🧠 " + m.title + "（" + m.id + "）",
         '<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">' +
           '<button class="btn solid" onclick="openMemoryEditor(\\'' + esc(m.id) + '\\')">✏️ 编辑</button>' +
+          (m.status === "active" ? '<button class="btn" onclick="openSupersedeModal(\\'' + esc(m.id) + '\\')">🔄 新决定取代</button>' : "") +
           (m.tier !== "evergreen" ? '<button class="btn" onclick="closeModal();memoryAction(\\'' + esc(m.id) + '\\', \\'promote\\', \\'evergreen\\')">⬆ 晋升常青铁律</button>' : "") +
           (m.status === "active" ? '<button class="btn" onclick="closeModal();memoryAction(\\'' + esc(m.id) + '\\', \\'archive\\')">归档</button>' : '<button class="btn" onclick="closeModal();memoryAction(\\'' + esc(m.id) + '\\', \\'restore\\')">恢复</button>') +
+          '<button class="btn" style="color:var(--signal);" onclick="closeModal();deleteMemoryUi(\\'' + esc(m.id) + '\\', \\'' + esc(m.title) + '\\')">🗑️ 永久删除</button>' +
           '<span class="tag">来源: ' + esc(m.sourceAgent) + '</span>' +
           '<span class="tag">召回: ' + (m.recallCount || 0) + ' 次</span>' +
           '<span class="tag">文件: ' + esc(m.relPath) + '</span>' +
@@ -1482,6 +1485,43 @@ export function renderPalaceUiHtml(): string {
         body: JSON.stringify({ id, action, targetTier })
       });
       showToast("已执行记忆治理操作：" + action);
+      await loadData(true);
+    }
+
+    async function deleteMemoryUi(id, title) {
+      if (!confirm("确定永久删除记忆「" + title + "」吗？对应 Markdown 文件将被移除。")) return;
+      await api("/api/memories/action", {
+        method: "POST",
+        body: JSON.stringify({ id, action: "delete" })
+      });
+      showToast("🗑️ 已永久删除记忆：" + title);
+      await loadData(true);
+    }
+
+    function openSupersedeModal(oldId) {
+      const m = (DATA.sharedMemories || []).find((x) => x.id === oldId);
+      if (!m) return;
+      openModal(
+        "🔄 新决定取代旧记忆（Supersede）：" + m.title,
+        '<p style="margin-top:0;font-size:12.5px;color:var(--ink-muted);">旧记忆将自动标为 superseded 并保留在历史链中（不再污染主动召回），新记忆成为唯一生效版本。</p>' +
+        '<div style="display:grid;gap:10px;">' +
+          '<input id="supTitle" class="input" value="' + esc(m.title) + '（更新版）" />' +
+          '<textarea id="supContent" class="input" rows="6" placeholder="输入新的决策/规范/结论...">' + esc(m.content) + '</textarea>' +
+          '<button class="btn solid" onclick="submitSupersede(\\'' + esc(oldId) + '\\')">确认取代并生效</button>' +
+        '</div>'
+      );
+    }
+
+    async function submitSupersede(oldId) {
+      const replacementTitle = document.getElementById("supTitle").value.trim();
+      const replacementContent = document.getElementById("supContent").value.trim();
+      if (!replacementContent) return showToast("请填写新记忆内容");
+      await api("/api/memories/action", {
+        method: "POST",
+        body: JSON.stringify({ id: oldId, action: "supersede", replacementTitle, replacementContent })
+      });
+      closeModal();
+      showToast("🔄 已用新记忆取代旧版本（历史演变链已保留）");
       await loadData(true);
     }
 

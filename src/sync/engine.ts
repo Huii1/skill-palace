@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { getAllClientAdapters } from "../adapters/clients.js";
 import {
   buildAntiAmnesiaRuleBlock,
+  removeRuleBlock,
   type ClientApplyPreview,
   type PalaceServerLaunchSpec
 } from "../adapters/types.js";
@@ -391,6 +392,8 @@ export async function applyPalace(options: ApplyOptions = {}): Promise<ApplyRepo
   const ruleMarkdown = buildAntiAmnesiaRuleBlock(state);
   const clientPreviews: ClientApplyPreview[] = [];
 
+  const hasAntigravityTarget = targetAdapters.some((a) => a.id === "antigravity");
+
   for (const adapter of targetAdapters) {
     if (!dryRun) {
       await recorder!.backupFile(adapter.id, adapter.getMcpConfigPath());
@@ -402,13 +405,24 @@ export async function applyPalace(options: ApplyOptions = {}): Promise<ApplyRepo
       pruneMcps &&
       !(preserveCompat && (adapter.id === "codex" || adapter.id === "dsh"));
 
+    // Antigravity loads BOTH ~/.gemini/config/GEMINI.md and ~/.gemini/GEMINI.md.
+    // When antigravity is managed, avoid injecting a duplicate rule block into gemini-cli's ~/.gemini/GEMINI.md!
+    const skipDuplicateGeminiRule = adapter.id === "gemini-cli" && hasAntigravityTarget;
+
     const preview = await adapter.applyMcpAndRule({
       dryRun,
       pruneNonPinnedMcps: shouldPruneThisClient,
       pinnedMcpIds,
       launchSpec,
-      ruleMarkdown
+      ruleMarkdown: skipDuplicateGeminiRule ? "" : ruleMarkdown
     });
+
+    if (skipDuplicateGeminiRule) {
+      preview.ruleUpdated = false;
+      if (!dryRun) {
+        await removeRuleBlock(adapter.getRuleFilePath()).catch(() => {});
+      }
+    }
     clientPreviews.push(preview);
   }
 

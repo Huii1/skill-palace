@@ -192,7 +192,7 @@ export async function startPalaceUiServer(port = 4789): Promise<{
       if (req.method === "POST" && pathname === "/api/memories/action") {
         const body = await readJsonBody(req);
         const resObj = await manageMemoryRecord({
-          action: String(body.action || "") as "promote" | "supersede" | "archive" | "restore" | "link",
+          action: String(body.action || "") as "promote" | "supersede" | "archive" | "restore" | "link" | "delete",
           id: String(body.id || ""),
           targetTier: typeof body.targetTier === "string" ? (body.targetTier as MemoryTier) : undefined,
           room: typeof body.room === "string" ? body.room : undefined,

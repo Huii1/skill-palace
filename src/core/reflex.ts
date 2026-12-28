@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { buildCrossAgentRecallBundle } from "./memory-search.js";
 import { loadAllMemories, resolveProjectIdentity, saveMemory } from "./memory-store.js";
@@ -34,6 +34,9 @@ interface DedupStore {
 
 const CHITCHAT_RE =
   /^(好的|好|行|嗯|收到|谢谢|感谢|明白|了解|继续|可以|没问题|ok|okay|yes|no|thanks|thx|hi|hello|你好|在吗|试试|看看|卡住了吗|卡了吗|好了吗|完成了吗|怎么样了|视频呢|看不到|去睡觉了|晚安|早安|不错|可以的|挺好的)[！!？?。.,，\s]*$/i;
+
+const RECALL_INTENT_RE =
+  /(刚才|之前|上次|前面|最新|进展|做到哪|做了什么|发生.{0,6}什么|干了什?么|交接|接着做|继续做|继续刚才|回忆|记忆|handover|resume|what did (i|we) do|where did we leave)/i;
 
 const EXPLICIT_SCOUT_RE =
   /(找找?|搜一?搜|查一?查|推荐|有没有).{0,12}(更好的?|好用的?|现成的?|开源)?(插件|skill|mcp|工具|轮子)|(升级|迭代|扩充).{0,6}(宫殿|skill|mcp)|palace_scout/i;
@@ -72,6 +75,8 @@ export function sanitizePromptForReflex(raw: string): string {
   // Remove injected system blocks or XML wrappers
   text = text.replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, " ");
   text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ");
+  // Strip leading slash commands like `/goal /compact /plan` or `/grill-me` (even chained `/plan/grill-me`)
+  text = text.replace(/^\s*(?:\/[a-z0-9_-]+(?:\s*|(?=\/)))+/i, " ");
   // Remove fenced code blocks (often stack traces or pasted logs)
   text = text.replace(/```[\s\S]*?```/g, " ");
   // Remove file:/// URIs and http(s) URLs
@@ -233,7 +238,23 @@ async function saveDedupStore(store: DedupStore): Promise<void> {
   const trimmed: DedupStore = { sessions: Object.fromEntries(entries) };
   const p = getPalacePaths().reflexDedupJson;
   await mkdir(dirname(p), { recursive: true });
-  await writeFile(p, JSON.stringify(trimmed), "utf8").catch(() => {});
+  const payload = JSON.stringify(trimmed);
+  const backoffs = [20, 50];
+  for (let i = 0; i <= backoffs.length; i += 1) {
+    const tmp = `${p}.${process.pid}.${randomBytes(2).toString("hex")}.tmp`;
+    try {
+      await writeFile(tmp, payload, "utf8");
+      await rename(tmp, p);
+      return;
+    } catch {
+      await unlink(tmp).catch(() => {});
+      if (i < backoffs.length) {
+        await new Promise((r) => setTimeout(r, backoffs[i]));
+      } else {
+        await writeFile(p, payload, "utf8").catch(() => {});
+      }
+    }
+  }
 }
 
 function resolveSessionKey(client: string, payload: Record<string, unknown>, cwd: string): string {
@@ -315,14 +336,16 @@ export async function runReflexHook(client: "antigravity" | "claude", stdinText:
 
   const cleanPrompt = sanitizePromptForReflex(prompt.trim());
   const isChitchat = !cleanPrompt || CHITCHAT_RE.test(cleanPrompt);
+  const isResumeRecallIntent = Boolean(cleanPrompt) && RECALL_INTENT_RE.test(cleanPrompt);
 
   let memoryNotice = "";
-  if (memories.length > 0 && (!isChitchat || isFirstVisitToProjectInSession)) {
+  if (memories.length > 0 && (!isChitchat || isFirstVisitToProjectInSession || isResumeRecallIntent)) {
     const bundle = buildCrossAgentRecallBundle(memories, {
       prompt: isChitchat ? "" : cleanPrompt,
       cwd,
       room: decision.room || hint?.defaultRoom,
       includeBootstrapHandover: isFirstVisitToProjectInSession,
+      forceResumeHandover: isResumeRecallIntent,
       config
     });
 
@@ -408,36 +431,53 @@ export async function runStopCaptureHook(
 
   const cwd = typeof payload.cwd === "string" && payload.cwd.trim() ? payload.cwd.trim() : process.cwd();
   const rawPrompt = String(
-    payload.lastUserInput || payload.prompt || payload.summary || ""
+    payload.lastUserInput || payload.prompt || ""
   ).trim();
+  const assistantSummary = sanitizePromptForReflex(
+    String(payload.summary || payload.lastAssistantMessage || payload.response || "").trim()
+  ).slice(0, 260);
   const cleanPrompt = sanitizePromptForReflex(rawPrompt);
 
-  // Skip trivial chitchat when there are no real repo edits
+  // Skip pure slash commands (e.g. `/compact`, `/goal`) or chitchat when there are no fresh repo edits
   const hasTechSignal =
     Boolean(cleanPrompt) &&
+    cleanPrompt.length >= 6 &&
     !CHITCHAT_RE.test(cleanPrompt) &&
-    (ACTIONABLE_TECH_RE.test(cleanPrompt) || DOMAIN_SIGNAL_RE.test(cleanPrompt));
+    (ACTIONABLE_TECH_RE.test(cleanPrompt) && DOMAIN_SIGNAL_RE.test(cleanPrompt));
 
-  let changedFiles: string[] = [];
+  let recentChangedFiles: string[] = [];
   const proj = resolveProjectIdentity(cwd);
-  if (proj && existsSync(`${proj.projectRoot}/.git`)) {
+  if (proj && existsSync(join(proj.projectRoot, ".git"))) {
     try {
       const { stdout } = await execFileAsync("git", ["status", "--porcelain"], {
         cwd: proj.projectRoot,
         timeout: 800,
         windowsHide: true
       });
-      changedFiles = String(stdout || "")
+      const cutoffMs = Date.now() - 15 * 60 * 1000; // Only files genuinely touched in the last 15 minutes
+      const candidates = String(stdout || "")
         .split(/\r?\n/)
-        .map((l) => l.trim())
+        .map((l) => l.trimEnd())
         .filter(Boolean)
-        .slice(0, 10);
+        .slice(0, 30);
+
+      for (const line of candidates) {
+        const statusCode = line.slice(0, 2).trim();
+        const rel = line.slice(3).trim().replace(/^"|"$/g, "");
+        if (!rel) continue;
+        const abs = join(proj.projectRoot, rel);
+        const st = await stat(abs).catch(() => null);
+        if (st && st.mtimeMs >= cutoffMs) {
+          recentChangedFiles.push(`${statusCode} ${rel}`);
+          if (recentChangedFiles.length >= 10) break;
+        }
+      }
     } catch {
-      changedFiles = [];
+      recentChangedFiles = [];
     }
   }
 
-  if (!hasTechSignal && changedFiles.length === 0) {
+  if (!hasTechSignal && recentChangedFiles.length === 0 && !assistantSummary) {
     return "{}";
   }
 
@@ -451,10 +491,13 @@ export async function runStopCaptureHook(
     `项目：\`${projName}\` (\`${projKey}\`)`
   ];
   if (cleanPrompt) {
-    lines.push(`最近任务意图：${cleanPrompt.slice(0, 220)}`);
+    lines.push(`任务意图：${cleanPrompt.slice(0, 200)}`);
   }
-  if (changedFiles.length > 0) {
-    lines.push("", "工作区近期变动文件：", ...changedFiles.map((f) => `- \`${f}\``));
+  if (assistantSummary) {
+    lines.push(`阶段结论：${assistantSummary}`);
+  }
+  if (recentChangedFiles.length > 0) {
+    lines.push("", "近 15 分钟真实改动文件：", ...recentChangedFiles.map((f) => `- \`${f}\``));
   }
 
   await saveMemory({
@@ -465,7 +508,7 @@ export async function runStopCaptureHook(
     cwd,
     sourceAgent: `${client}-hook`,
     tags: ["auto-capture", event, client],
-    importance: changedFiles.length > 0 ? 3 : 2,
+    importance: recentChangedFiles.length > 0 ? 3 : 2,
     originFingerprint: fingerprint
   }).catch(() => {});
 

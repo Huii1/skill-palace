@@ -148,7 +148,7 @@ function openBrowser(url: string) {
 
 function printHelp() {
   console.log(`
-${C.bold}${C.cyan}🏛️  SkillPalace (v2.0.0)${C.reset} — Memory Palace for AI Skills, MCPs & Cross-Agent Shared Memory
+${C.bold}${C.cyan}🏛️  SkillPalace (v2.1.0)${C.reset} — Memory Palace for AI Skills, MCPs & Cross-Agent Shared Memory
 
 ${C.bold}Usage:${C.reset}
   palace <command> [options]
@@ -291,14 +291,15 @@ async function main() {
     if (sub === "import") {
       const report = await importLegacyMemories({
         includeClaude: flags["no-claude"] !== true,
-        cwd: typeof flags.cwd === "string" ? flags.cwd : process.cwd()
+        cwd: typeof flags.cwd === "string" ? flags.cwd : process.cwd(),
+        dryRun: Boolean(flags["dry-run"])
       });
       if (flags.json) {
         console.log(JSON.stringify(report, null, 2));
         return;
       }
       console.log(
-        `${C.green}✓${C.reset} Legacy Memory Import: scanned ${report.scannedFiles} file(s), imported ${C.bold}${report.imported.length}${C.reset}, skipped ${report.skippedDuplicates} duplicate(s).`
+        `${C.green}✓${C.reset} Legacy Memory Import${flags["dry-run"] ? " (DRY-RUN)" : ""}: scanned ${report.scannedFiles} file(s), ${flags["dry-run"] ? "would import" : "imported"} ${C.bold}${report.imported.length}${C.reset}, skipped ${report.skippedDuplicates} duplicate(s).`
       );
       for (const item of report.imported) {
         console.log(`  - [${item.tier}] ${C.cyan}${item.memoryId}${C.reset} "${item.title}" ← ${item.source}`);
@@ -319,7 +320,7 @@ async function main() {
       return;
     }
 
-    if (sub === "promote" || sub === "archive" || sub === "restore") {
+    if (sub === "promote" || sub === "archive" || sub === "restore" || sub === "delete") {
       const id = rest[0];
       if (!id) {
         console.error(`Usage: palace memory ${sub} <memory-id>`);
@@ -327,13 +328,15 @@ async function main() {
         return;
       }
       const res = await manageMemoryRecord({
-        action: sub as "promote" | "archive" | "restore",
+        action: sub as "promote" | "archive" | "restore" | "delete",
         id,
         targetTier: typeof flags.tier === "string" ? (flags.tier as MemoryTier) : undefined,
         room: typeof flags.room === "string" ? flags.room : undefined
       });
       console.log(
-        `${C.green}✓${C.reset} Memory ${res.memory.id}: tier=${res.memory.tier}, status=${res.memory.status}`
+        res.deleted
+          ? `${C.green}✓${C.reset} Permanently deleted memory ${res.memory.id}`
+          : `${C.green}✓${C.reset} Memory ${res.memory.id}: tier=${res.memory.tier}, status=${res.memory.status}`
       );
       return;
     }

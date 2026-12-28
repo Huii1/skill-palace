@@ -4,7 +4,7 @@
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · [Releases](https://github.com/Huii1/skill-palace/releases) · [Feature Wishlist](https://github.com/Huii1/skill-palace/issues/new?template=feature_request.yml)
 
-[![Release v2.0.0](https://img.shields.io/badge/release-v2.0.0-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v2.0.0)
+[![Release v2.1.0](https://img.shields.io/badge/release-v2.1.0-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v2.1.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20.0.0-38BDF8?style=flat-square)](https://nodejs.org)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%20%7C%20SSE%20%7C%20HTTP-8B5CF6?style=flat-square)](https://modelcontextprotocol.io)
@@ -81,7 +81,14 @@ flowchart LR
     L1 -. Local Gap? .-> EV[🧬 palace_scout + palace_evolve<br/>GitHub Skill & Dormant MCP Auto-Import]
 ```
 
-### What's New in v2.0.0 — Cross-Agent Shared Memory & Anti-Forgetting
+### What's New in v2.1.0 — Hardening, Zero-Leak Isolation & Real Browser E2E
+- **Strict Cross-Project Isolation (`project` + `episodic`)**: Episodic auto-captures bound to Project A can never leak into Project B; leading slash commands (`/plan`, `/goal`, `/compact`, `/grill-me`) are stripped before matching.
+- **Any-Turn Progress & Handover Recall**: Asking "what did we do / resume last progress" triggers current-project handover recall on **any** conversation turn, not just turn 1.
+- **High-SNR `Stop` Capture & Scratch Filtering**: `Stop` hooks now filter `git status` strictly to files modified within the last 15 minutes (rejecting stale uncommitted noise and pure `/compact` turns), and `palace memory import` skips temporary scratch sandboxes with `--dry-run` preview.
+- **Zero-Duplicate `GEMINI.md` Rules & Windows Concurrency Retry**: Automatically deduplicates `~/.gemini/GEMINI.md` when Antigravity is managed (saving another ~250 tokens/turn) and adds exponential-backoff retry for multi-agent Windows file writes.
+- **Complete Memory Lifecycle Governance**: Added permanent `delete` + visual **Supersede** modals in Web UI, MCP `palace_memory_manage`, and CLI `palace memory delete` — verified by **20/20** automated tests + **real Edge Headless CDP E2E** (0 console/page/HTTP errors).
+
+### Previous Highlights (v2.0.0)
 - **Obsidian-Compatible Markdown Shared Memory Vault (`~/.skill-palace/memory/`)**: Plain-text YAML Frontmatter + `[[wikilinks]]` Markdown notes with an mtime-validated derived index cache (edit any note directly in Obsidian and all 10 AI clients see it in `<15ms`!). Zero external database dependencies, zero paid background LLM APIs.
 - **4-Tier Biological Anti-Forgetting + Supersede Conflict Governance**:
   - `evergreen` (global rules/preferences, **never decays**, strength `1.0`), `room` (domain pitfalls anchored to palace rooms), `project` (auto-bound to `.git` root with strict cross-project isolation + seamless same-folder handovers), and `episodic` (half-life decay with spaced-recall reinforcement & promotion suggestions).

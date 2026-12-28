@@ -78,9 +78,14 @@ export function searchMemories(
     if (options.kind && m.kind !== options.kind) return false;
     if (options.room && m.room !== options.room) return false;
     if (options.agent && m.sourceAgent.toLowerCase() !== options.agent.toLowerCase()) return false;
-    // Project isolation: if we know the active project, never leak another project's private memories
-    // unless the caller explicitly disabled isolation or explicitly asked without cwd.
-    if (isolate && resolvedProj && m.tier === "project" && m.projectKey && m.projectKey !== resolvedProj) {
+    // Strict project isolation: NEVER leak another project's project-tier OR episodic auto-capture memories!
+    if (
+      isolate &&
+      resolvedProj &&
+      (m.tier === "project" || m.tier === "episodic") &&
+      m.projectKey &&
+      m.projectKey !== resolvedProj
+    ) {
       return false;
     }
     return true;
@@ -167,6 +172,10 @@ export function searchMemories(
       }
 
       score += mem.importance * 1.6;
+      // Demote noisy auto-capture episodic logs slightly so explicit handovers & rules rank above them
+      if (mem.tier === "episodic" && mem.tags.includes("auto-capture")) {
+        score *= 0.65;
+      }
       score *= 0.45 + 0.55 * strength;
     }
 
@@ -198,6 +207,7 @@ export function buildCrossAgentRecallBundle(
     cwd?: string;
     room?: string;
     includeBootstrapHandover?: boolean;
+    forceResumeHandover?: boolean;
     config?: PalaceConfig;
   }
 ): {
@@ -209,20 +219,28 @@ export function buildCrossAgentRecallBundle(
   const proj = opts.cwd ? resolveProjectIdentity(opts.cwd) : null;
   let handover: MemoryRecord | undefined;
 
-  if (proj && opts.includeBootstrapHandover) {
+  if (proj && (opts.includeBootstrapHandover || opts.forceResumeHandover)) {
     handover = memories.find(
       (m) => m.status === "active" && m.kind === "handover" && m.projectKey === proj.projectKey
     );
   }
 
   const hits = searchMemories(memories, {
-    query: opts.prompt,
+    query: opts.forceResumeHandover ? "" : opts.prompt,
     cwd: opts.cwd,
     room: opts.room,
-    limit: 4,
+    limit: 5,
     config: opts.config,
     isolateOtherProjects: true
-  }).filter((h) => h.score >= 16 && h.memory.id !== handover?.id);
+  }).filter((h) => {
+    if (h.memory.id === handover?.id) return false;
+    if (opts.forceResumeHandover) {
+      // In explicit resume/progress recall mode, surface current-project notes or evergreen rules
+      return (proj && h.memory.projectKey === proj.projectKey) || h.memory.tier === "evergreen";
+    }
+    const minScore = h.memory.tier === "episodic" && h.memory.tags.includes("auto-capture") ? 24 : 16;
+    return h.score >= minScore;
+  });
 
   return {
     projectKey: proj?.projectKey,

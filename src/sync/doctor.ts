@@ -155,7 +155,19 @@ export async function runPalaceDoctor(clients?: ClientId[]): Promise<DoctorRepor
     }
 
     if (state.managedClients.includes(a.id)) {
-      if (!existsSync(rulePath) || !(await readFile(rulePath, "utf8")).includes(RULE_START_MARKER)) {
+      const skipDedupGemini =
+        a.id === "gemini-cli" && state.managedClients.includes("antigravity");
+      if (skipDedupGemini) {
+        if (existsSync(rulePath) && (await readFile(rulePath, "utf8")).includes(RULE_START_MARKER)) {
+          issues.push({
+            severity: "info",
+            category: "client-config",
+            target: a.id,
+            message: `Duplicate SkillPalace rule block detected in ${rulePath} (already covered by ~/.gemini/config/GEMINI.md).`,
+            suggestion: "Run `palace apply` to deduplicate and save ~250 tokens/turn."
+          });
+        }
+      } else if (!existsSync(rulePath) || !(await readFile(rulePath, "utf8")).includes(RULE_START_MARKER)) {
         issues.push({
           severity: "warn",
           category: "client-config",

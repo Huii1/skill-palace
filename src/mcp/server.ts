@@ -87,7 +87,7 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
   let lastAutoIngestAt = 0;
 
   const server = new Server(
-    { name: "skill-palace", version: "2.0.0" },
+    { name: "skill-palace", version: "2.1.0" },
     { capabilities: { tools: { listChanged: true } } }
   );
 
@@ -422,7 +422,7 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
             properties: {
               action: {
                 type: "string",
-                enum: ["promote", "supersede", "archive", "restore", "link", "timeline", "stats"],
+                enum: ["promote", "supersede", "archive", "restore", "link", "delete", "timeline", "stats"],
                 description: "Governance operation to run"
               },
               id: {
@@ -1111,7 +1111,7 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
         if (!id) return textResult(`Missing required parameter "id" for action="${action}".`, true);
 
         const res = await manageMemoryRecord({
-          action: action as "promote" | "supersede" | "archive" | "restore" | "link",
+          action: action as "promote" | "supersede" | "archive" | "restore" | "link" | "delete",
           id,
           targetTier: typeof args.target_tier === "string" ? (args.target_tier as MemoryTier) : undefined,
           room: typeof args.room === "string" ? args.room : undefined,
@@ -1122,6 +1122,10 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
             typeof args.replacement_content === "string" ? args.replacement_content : undefined,
           sourceAgent: typeof args.source_agent === "string" ? args.source_agent : "mcp-agent"
         });
+
+        if (res.deleted) {
+          return textResult(`✓ Permanently deleted memory \`${res.memory.id}\` ("${res.memory.title}").`);
+        }
 
         return textResult(
           `✓ Memory governance "${action}" applied on \`${res.memory.id}\` (tier=\`${res.memory.tier}\`, status=\`${res.memory.status}\`, file=\`${res.memory.filePath}\`).` +

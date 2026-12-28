@@ -348,9 +348,32 @@ async function walkMarkdownFiles(dir: string, out: string[] = []): Promise<strin
 
 async function atomicWriteText(filePath: string, text: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmpPath, text, "utf8");
-  await rename(tmpPath, filePath);
+  const backoffs = [25, 60, 120];
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(2).toString("hex")}.tmp`;
+    try {
+      await writeFile(tmpPath, text, "utf8");
+      await rename(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const { unlink } = await import("node:fs/promises");
+      await unlink(tmpPath).catch(() => {});
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (attempt < backoffs.length && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+        await new Promise((r) => setTimeout(r, backoffs[attempt]));
+        continue;
+      }
+      // Final safe fallback on Windows AV/file-lock contention: direct write in place
+      if (code === "EPERM" || code === "EBUSY") {
+        await writeFile(filePath, text, "utf8");
+        return;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 /**
@@ -600,7 +623,7 @@ export async function saveMemory(input: SaveMemoryInput): Promise<{
 }
 
 export interface ManageMemoryInput {
-  action: "promote" | "supersede" | "archive" | "restore" | "link";
+  action: "promote" | "supersede" | "archive" | "restore" | "link" | "delete";
   id: string;
   targetTier?: MemoryTier;
   room?: string;
@@ -613,17 +636,27 @@ export interface ManageMemoryInput {
 
 /**
  * Governance actions on memories: promote episodic -> room/evergreen, supersede with a newer fact,
- * archive/restore, or wire bidirectional Obsidian [[wikilinks]].
+ * archive/restore, delete permanently, or wire bidirectional Obsidian [[wikilinks]].
  */
 export async function manageMemoryRecord(input: ManageMemoryInput): Promise<{
   memory: MemoryRecord;
   related?: MemoryRecord;
+  deleted?: boolean;
 }> {
   const memoryDir = await ensureMemoryVaultDirs(input.memoryDir);
   const all = await loadAllMemories(memoryDir);
   const target = all.find((m) => m.id === input.id);
   if (!target) {
     throw new Error(`Memory "${input.id}" not found.`);
+  }
+
+  if (input.action === "delete") {
+    if (existsSync(target.filePath)) {
+      const { unlink } = await import("node:fs/promises");
+      await unlink(target.filePath);
+    }
+    await loadAllMemories(memoryDir).catch(() => {});
+    return { memory: target, deleted: true };
   }
 
   if (input.action === "archive") {
