@@ -14,9 +14,21 @@ export interface HookInstallReport {
   updatedClients: Array<{ client: "antigravity" | "claude"; filePath: string; changed: boolean }>;
 }
 
+function isPalaceClaudeHookEntry(entry: Record<string, unknown>): boolean {
+  const inner = Array.isArray(entry.hooks) ? (entry.hooks as Array<Record<string, unknown>>) : [];
+  return inner.some(
+    (h) =>
+      (typeof h.command === "string" && h.command.includes("skill-palace")) ||
+      (Array.isArray(h.args) &&
+        h.args.some((a) => String(a).includes("skill-palace") && String(a).includes("cli.js")))
+  );
+}
+
 /**
- * Safely install or remove the SkillPalace Neural Reflex Hook in Antigravity (`~/.gemini/config/hooks.json`)
- * and Claude Code (`~/.claude/settings.json`), always taking a rollback backup snapshot first.
+ * Safely install or remove the SkillPalace Neural Reflex & Auto-Capture Hooks in
+ * Antigravity (`~/.gemini/config/hooks.json`: PreInvocation + Stop) and
+ * Claude Code (`~/.claude/settings.json`: UserPromptSubmit + Stop + PreCompact),
+ * always taking a rollback backup snapshot first.
  */
 export async function manageReflexHooks(
   action: "install" | "remove",
@@ -37,7 +49,7 @@ export async function manageReflexHooks(
   const launch = resolvePalaceLaunchSpec();
   const updatedClients: HookInstallReport["updatedClients"] = [];
 
-  // 1. Antigravity PreInvocation hook
+  // 1. Antigravity PreInvocation (recall & skill reflex) + Stop (zero-cost auto capture)
   if (targets.includes("antigravity")) {
     if (recorder) await recorder.backupFile("antigravity", agyHooksPath);
     let hooksObj: Record<string, unknown> = {};
@@ -51,13 +63,21 @@ export async function manageReflexHooks(
 
     let changed = false;
     if (action === "install") {
-      const cmdStr = `"${launch.command}" "${launch.args[0]}" reflex --client antigravity`;
+      const promptCmd = `"${launch.command}" "${launch.args[0]}" reflex --client antigravity`;
+      const stopCmd = `"${launch.command}" "${launch.args[0]}" reflex --client antigravity --event stop`;
       hooksObj[AGY_HOOK_NAME] = {
         enabled: true,
         PreInvocation: [
           {
             type: "command",
-            command: cmdStr,
+            command: promptCmd,
+            timeout: 5
+          }
+        ],
+        Stop: [
+          {
+            type: "command",
+            command: stopCmd,
             timeout: 5
           }
         ]
@@ -75,7 +95,7 @@ export async function manageReflexHooks(
     updatedClients.push({ client: "antigravity", filePath: agyHooksPath, changed });
   }
 
-  // 2. Claude Code UserPromptSubmit hook
+  // 2. Claude Code UserPromptSubmit + Stop + PreCompact hooks
   if (targets.includes("claude")) {
     if (recorder) await recorder.backupFile("claude", claudeSettingsPath);
     let settingsObj: Record<string, unknown> = {};
@@ -91,40 +111,44 @@ export async function manageReflexHooks(
       settingsObj.hooks && typeof settingsObj.hooks === "object"
         ? { ...(settingsObj.hooks as Record<string, unknown>) }
         : {};
-    const existingList = Array.isArray(hooksSection.UserPromptSubmit)
-      ? [...(hooksSection.UserPromptSubmit as Array<Record<string, unknown>>)]
-      : [];
 
-    const isPalaceEntry = (entry: Record<string, unknown>) => {
-      const inner = Array.isArray(entry.hooks) ? (entry.hooks as Array<Record<string, unknown>>) : [];
-      return inner.some(
-        (h) =>
-          (typeof h.command === "string" && h.command.includes("skill-palace")) ||
-          (Array.isArray(h.args) && h.args.some((a) => String(a).includes("skill-palace") && String(a).includes("cli.js")))
-      );
-    };
+    const eventSpecs: Array<{ key: string; eventArg?: string }> = [
+      { key: "UserPromptSubmit" },
+      { key: "Stop", eventArg: "stop" },
+      { key: "PreCompact", eventArg: "precompact" }
+    ];
 
-    const filtered = existingList.filter((e) => !isPalaceEntry(e));
     let changed = false;
+    for (const spec of eventSpecs) {
+      const existingList = Array.isArray(hooksSection[spec.key])
+        ? [...(hooksSection[spec.key] as Array<Record<string, unknown>>)]
+        : [];
+      const filtered = existingList.filter((e) => !isPalaceClaudeHookEntry(e));
 
-    if (action === "install") {
-      filtered.push({
-        hooks: [
-          {
-            type: "command",
-            command: launch.command,
-            args: [launch.args[0], "reflex", "--client", "claude"],
-            timeout: 5
-          }
-        ]
-      });
-      hooksSection.UserPromptSubmit = filtered;
+      if (action === "install") {
+        const hookArgs = spec.eventArg
+          ? [launch.args[0], "reflex", "--client", "claude", "--event", spec.eventArg]
+          : [launch.args[0], "reflex", "--client", "claude"];
+        filtered.push({
+          hooks: [
+            {
+              type: "command",
+              command: launch.command,
+              args: hookArgs,
+              timeout: 5
+            }
+          ]
+        });
+        hooksSection[spec.key] = filtered;
+        changed = true;
+      } else if (filtered.length !== existingList.length) {
+        hooksSection[spec.key] = filtered;
+        changed = true;
+      }
+    }
+
+    if (changed) {
       settingsObj.hooks = hooksSection;
-      changed = true;
-    } else if (filtered.length !== existingList.length) {
-      hooksSection.UserPromptSubmit = filtered;
-      settingsObj.hooks = hooksSection;
-      changed = true;
     }
 
     if (changed && !options.dryRun) {

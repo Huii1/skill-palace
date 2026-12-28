@@ -5,13 +5,14 @@ import { parse as parseToml } from "smol-toml";
 import YAML from "yaml";
 import { getAllClientAdapters } from "../adapters/clients.js";
 import { RULE_START_MARKER } from "../adapters/types.js";
+import { computeMemoryStats } from "../core/memory-store.js";
 import { loadPalaceState } from "../core/store.js";
 import type { ClientId } from "../core/types.js";
 import { listBackups } from "./backup.js";
 
 export interface DoctorIssue {
   severity: "error" | "warn" | "info";
-  category: "mcp" | "skill" | "client-config" | "backup";
+  category: "mcp" | "skill" | "client-config" | "backup" | "memory";
   target: string;
   message: string;
   suggestion: string;
@@ -28,6 +29,7 @@ export interface DoctorReport {
     clientsChecked: number;
     clientsValid: number;
     backupsAvailable: number;
+    memoriesActive: number;
   };
   issues: DoctorIssue[];
 }
@@ -179,6 +181,10 @@ export async function runPalaceDoctor(clients?: ClientId[]): Promise<DoctorRepor
     });
   }
 
+  // 5. Shared Memory Vault check
+  const memStats = await computeMemoryStats().catch(() => null);
+  const memoriesActive = memStats?.active ?? 0;
+
   const hasFatal = issues.some((i) => i.severity === "error");
 
   return {
@@ -191,7 +197,8 @@ export async function runPalaceDoctor(clients?: ClientId[]): Promise<DoctorRepor
       mcpsBroken,
       clientsChecked: adapters.length,
       clientsValid,
-      backupsAvailable: backups.length
+      backupsAvailable: backups.length,
+      memoriesActive
     },
     issues
   };

@@ -76,10 +76,11 @@ export function buildAntiAmnesiaRuleBlock(state: PalaceState): string {
 
   return [
     RULE_START_MARKER,
-    "## SkillPalace 记忆宫殿按需调用铁律（跨窗口永久生效）",
-    "- 本机专业 Skill 与 MCP 已按「记忆宫殿法」统一归档至 `skill-palace` MCP 网关以极致节省上下文 Token；随身热装（如 `agy-fast` 等高频底座）保持原生直连。",
+    "## SkillPalace 记忆宫殿与跨 Agent 共享记忆铁律（跨窗口永久生效）",
+    "- 本机专业 Skill、MCP 与**跨客户端共享记忆**均已统一归档至 `skill-palace` MCP 网关（Obsidian 兼容明文 Markdown）；随身热装底座保持原生直连。",
     `- 现有宫殿房间：${roomSummaries.join("、") || "运行 palace init 初始化"}。`,
-    "- **硬规定**：遇到任何垂直领域任务（超出随身热装能力）时，**禁止凭空猜规则或跳过专业工具**，第一步必须调 `palace_locate(query)` 或 `palace_enter(room)` 定位并按需抽取 `palace_draw_skill` / `palace_inspect_tool` → `palace_invoke_tool`；若本地宫殿空缺该领域或用户希望寻找更优轮子，顺手调 `palace_scout(query)` 侦察 GitHub 优质开源 Skill/MCP，征得用户同意后可用 `palace_evolve(repo)` 一键收入冷库实现宫殿自我迭代。",
+    "- **能力调用铁律**：遇到任何垂直领域任务时，**禁止凭空猜规则或跳过专业工具**，第一步必须调 `palace_locate(query)` 或 `palace_enter(room)` 按需抽取 `palace_draw_skill` / `palace_inspect_tool` → `palace_invoke_tool`；若本地宫殿空缺或需更优方案，顺手调 `palace_scout(query)` 侦察 GitHub 开源方案，经确认后可 `palace_evolve(repo)` 收入冷库。",
+    "- **跨 Agent 记忆接力防遗忘铁律**：新窗口或切换客户端（Antigravity/Claude/Codex/DSH/Cursor 等）进入某项目目录的首轮，若尚未收到交接提示，先调 `palace_recall(cwd)` 拉取最新跨端项目交接单与常青铁律；每当敲定重要架构决策、踩坑排雷、完成里程碑或准备切换工具前，主动调 `palace_remember`（交接单用 `kind=\"handover\"`）沉淀记忆，新决定取代旧方案时用 `supersedes` 保持零冲突。",
     RULE_END_MARKER
   ].join("\n");
 }

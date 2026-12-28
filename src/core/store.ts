@@ -20,6 +20,7 @@ export function createDefaultConfig(): PalaceConfig {
     autoArchiveNewSkills: true,
     idleTimeoutMs: 10 * 60 * 1000,
     preserveHeadlessMcpCompat: false,
+    memoryAutoStopCapture: true,
     customSynonyms: {},
     customRooms: [],
     watchDebounceMs: 3000
@@ -57,6 +58,7 @@ export async function ensurePalaceDirs(): Promise<void> {
   await Promise.all([
     mkdir(paths.root, { recursive: true }),
     mkdir(paths.vaultSkillsDir, { recursive: true }),
+    mkdir(paths.memoryDir, { recursive: true }),
     mkdir(paths.backupsDir, { recursive: true }),
     mkdir(paths.logsDir, { recursive: true })
   ]);

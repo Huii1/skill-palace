@@ -160,9 +160,77 @@ export interface PalaceConfig {
   idleTimeoutMs: number;
   /** Keep original MCP definitions in Codex/DSH when headless dispatch scripts reference them by name. */
   preserveHeadlessMcpCompat: boolean;
+  /** Optional custom directory for the Obsidian-compatible Markdown shared memory vault. */
+  memoryDir?: string;
+  /** Enable zero-cost Stop/PreCompact hook lightweight episodic capture (default true). */
+  memoryAutoStopCapture?: boolean;
   customSynonyms: Record<string, string[]>;
   customRooms: RoomDefinition[];
   watchDebounceMs: number;
+}
+
+export type MemoryTier = "evergreen" | "room" | "project" | "episodic";
+
+export type MemoryKind =
+  | "rule"
+  | "decision"
+  | "pitfall"
+  | "handover"
+  | "preference"
+  | "fact";
+
+export type MemoryStatus = "active" | "superseded" | "archived";
+
+export interface MemoryRecord {
+  id: string;
+  title: string;
+  content: string;
+  tier: MemoryTier;
+  kind: MemoryKind;
+  room?: string;
+  projectKey?: string;
+  projectName?: string;
+  projectPath?: string;
+  sourceAgent: string;
+  status: MemoryStatus;
+  supersedes?: string;
+  supersededBy?: string;
+  links: string[];
+  tags: string[];
+  importance: number;
+  recallCount: number;
+  createdAt: string;
+  updatedAt: string;
+  lastRecalledAt?: string;
+  /** Optional fingerprint for idempotent legacy imports or hourly stop-capture merges. */
+  originFingerprint?: string;
+  /** Relative path inside the memory vault (POSIX slashes). */
+  relPath: string;
+  /** Absolute path on disk. */
+  filePath: string;
+}
+
+export interface MemorySearchHit {
+  memory: MemoryRecord;
+  score: number;
+  strength: number;
+  matchedTerms: string[];
+  promoteSuggested: boolean;
+}
+
+export interface MemoryStats {
+  memoryDir: string;
+  total: number;
+  active: number;
+  superseded: number;
+  archived: number;
+  byTier: Record<MemoryTier, number>;
+  byAgent: Record<string, number>;
+  byRoom: Record<string, number>;
+  activeHandovers: number;
+  promoteCandidates: number;
+  gitInitialized: boolean;
+  gitRemote?: string;
 }
 
 export interface UsageTrace {

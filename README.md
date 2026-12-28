@@ -1,10 +1,10 @@
 # 🏛️ SkillPalace
 
-**Memory Palace Architecture for AI Agents — Classify, Lazy-Load, Neural-Reflex & Self-Evolve 100+ Skills and 30+ MCP Servers Across 10 AI Clients While Cutting Startup Context Tokens by Up to 95%+.**
+**Memory Palace Architecture for AI Agents — Classify, Lazy-Load, Neural-Reflex, Self-Evolve 100+ Skills & 30+ MCP Servers, AND Unify Cross-Agent Shared Memory (Obsidian-Compatible Markdown + Anti-Forgetting) Across 10 AI Clients — Cutting Startup Context Tokens by Up to 95%+.**
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · [Releases](https://github.com/Huii1/skill-palace/releases) · [Feature Wishlist](https://github.com/Huii1/skill-palace/issues/new?template=feature_request.yml)
 
-[![Release v1.2.0](https://img.shields.io/badge/release-v1.2.0-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v1.2.0)
+[![Release v2.0.0](https://img.shields.io/badge/release-v2.0.0-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v2.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20.0.0-38BDF8?style=flat-square)](https://nodejs.org)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%20%7C%20SSE%20%7C%20HTTP-8B5CF6?style=flat-square)](https://modelcontextprotocol.io)
@@ -81,11 +81,19 @@ flowchart LR
     L1 -. Local Gap? .-> EV[🧬 palace_scout + palace_evolve<br/>GitHub Skill & Dormant MCP Auto-Import]
 ```
 
-### What's New in v1.2.0
-- **Precision Neural Reflex v2 (`src/core/reflex.ts`)**: Automatically strips Windows/POSIX file paths, URLs, system wrappers, and conversational filler words before matching — **0 false positives** when pasting file paths or chatting casually, while keeping `<15ms` precision triggers for real domain tasks.
-- **Dual-Mode GitHub Self-Evolution (`palace_scout` + `palace_evolve`)**: Automatically authenticates via `GITHUB_TOKEN` or local `gh auth token` (5,000 req/hr instead of 10/min anonymous limit), adds 10-min TTL caching, and now supports **both** Skill packs (`SKILL.md`) **and** GitHub MCP servers (auto-parses `npx`/`uvx`/`mcpServers` JSON from README and registers them straight into your dormant 0-token MCP vault!).
-- **10 AI Clients Supported**: Added native adapters for **Trae IDE**, **Cline**, and **Roo Code** alongside Antigravity, Claude Code, Codex, Cursor, Windsurf, DSH, and Gemini CLI — plus universal `palace export-mcp`.
-- **Visual Apply, Rollback & Copy in `palace ui`**: Preview token savings, trigger backed-up apply, restore any timestamped snapshot, or copy universal MCP config right from the browser — zero CLI memorization needed.
+### What's New in v2.0.0 — Cross-Agent Shared Memory & Anti-Forgetting
+- **Obsidian-Compatible Markdown Shared Memory Vault (`~/.skill-palace/memory/`)**: Plain-text YAML Frontmatter + `[[wikilinks]]` Markdown notes with an mtime-validated derived index cache (edit any note directly in Obsidian and all 10 AI clients see it in `<15ms`!). Zero external database dependencies, zero paid background LLM APIs.
+- **4-Tier Biological Anti-Forgetting + Supersede Conflict Governance**:
+  - `evergreen` (global rules/preferences, **never decays**, strength `1.0`), `room` (domain pitfalls anchored to palace rooms), `project` (auto-bound to `.git` root with strict cross-project isolation + seamless same-folder handovers), and `episodic` (half-life decay with spaced-recall reinforcement & promotion suggestions).
+  - **Supersede-not-delete**: Newer decisions/handovers automatically supersede old ones so outdated context never pollutes active recall while keeping full history auditable.
+- **3 Compact Shared Memory MCP Tools (9 → 12 Meta-Tools, only +~420 tokens)**: `palace_remember`, `palace_recall`, and `palace_memory_manage` unify Antigravity, Claude Code, Codex, DSH, Cursor, Trae, Cline, Roo Code, Windsurf, and Gemini CLI on one shared brain.
+- **Zero-Cost 3-Channel Anti-Forgetting Hooks + Dedup Fix**: `<15ms` `PreInvocation` / `UserPromptSubmit` hooks automatically inject the latest same-folder cross-agent handover & relevant memories (with session `lastUserInput` deduplication so background-task wakeups never repeat), paired with zero-cost `Stop` / `PreCompact` lightweight episodic capture.
+- **Legacy Import, Git Sync, Web UI Memory Hub & `palace ui --daemon`**: One-click import from Claude Code memories / `PROJECT_STATE.md`, built-in `palace memory sync` Git time-machine, full Web UI **🧠 Memory Hub** & room memory scrolls, plus detached `palace ui --daemon|--stop|--status`.
+
+### Previous Highlights (v1.2.0)
+- **Precision Neural Reflex v2**: Path/URL/chitchat denoising with 0 false positives.
+- **Dual-Mode GitHub Self-Evolution (`palace_scout` + `palace_evolve`)**: Auto-uses `gh auth token` / `GITHUB_TOKEN` (5,000 req/hr) to import both Skill packs and dormant 0-token MCP servers.
+- **10 AI Clients + Visual Apply/Rollback**: Native adapters for Antigravity, Claude Code, Codex, Cursor, Trae, Cline, Roo Code, Windsurf, DSH, Gemini CLI + universal `palace export-mcp`.
 
 ---
 
@@ -112,7 +120,8 @@ flowchart LR
 | :--- | :--- |
 | `palace init [--yes]` | One-step onboarding: scan, preview (or apply with backup + install reflex hooks using `--yes`) |
 | `palace scan` | Read-only scan across all 10 clients and print Before/After Token Audit |
-| `palace ui [--port 4789]` | Open local 2D Architectural Memory Palace Workbench |
+| `palace ui [--daemon\|--stop]` | Open local 2D Architectural Memory Palace & Shared Memory Workbench (`--daemon` runs detached) |
+| `palace memory <list\|search\|add\|handover\|import\|sync\|stats>` | Manage Obsidian-compatible cross-agent shared memories, legacy imports & Git sync |
 | `palace apply [--dry-run]` | Snapshot-backup and activate SkillPalace (`--preserve-headless-compat` keeps Codex/DSH native MCPs) |
 | `palace restore [backup-id]` | 100% lossless byte-for-byte rollback from any timestamped snapshot |
 | `palace scout <query>` | Search GitHub for top-starred Skills & MCPs (auto-uses `gh auth token` / `GITHUB_TOKEN`) |

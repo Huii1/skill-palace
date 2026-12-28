@@ -28,7 +28,7 @@ export const DEFAULT_SYNONYM_GROUPS: string[][] = [
   ["审查", "代码评审", "review", "code-review", "tdd", "测试", "debug", "排错"]
 ];
 
-function buildSynonymMap(customSynonyms?: Record<string, string[]>): Map<string, Set<string>> {
+export function buildSynonymMap(customSynonyms?: Record<string, string[]>): Map<string, Set<string>> {
   const map = new Map<string, Set<string>>();
 
   const addGroup = (terms: string[]) => {

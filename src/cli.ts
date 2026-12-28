@@ -1,7 +1,19 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { getAllClientAdapters } from "./adapters/clients.js";
-import { runReflexHook } from "./core/reflex.js";
+import { computeMemoryStrength, searchMemories } from "./core/memory-search.js";
+import {
+  computeMemoryStats,
+  loadAllMemories,
+  manageMemoryRecord,
+  saveMemory
+} from "./core/memory-store.js";
+import { importLegacyMemories, syncMemoryRepo } from "./core/memory-sync.js";
+import { getPalacePaths } from "./core/paths.js";
+import { runReflexHook, runStopCaptureHook } from "./core/reflex.js";
 import { evolveFromGitHubRepo, scoutGitHubCapabilities } from "./core/scout.js";
 import { searchPalace } from "./core/search.js";
 import {
@@ -12,7 +24,13 @@ import {
   savePalaceState
 } from "./core/store.js";
 import { computeTokenAudit } from "./core/token-audit.js";
-import type { ClientId, PalaceState, TokenAuditSummary } from "./core/types.js";
+import type {
+  ClientId,
+  MemoryKind,
+  MemoryTier,
+  PalaceState,
+  TokenAuditSummary
+} from "./core/types.js";
 import { startPalaceStdioServer } from "./mcp/server.js";
 import { listBackups, restoreBackup } from "./sync/backup.js";
 import { runPalaceDoctor } from "./sync/doctor.js";
@@ -130,7 +148,7 @@ function openBrowser(url: string) {
 
 function printHelp() {
   console.log(`
-${C.bold}${C.cyan}🏛️  SkillPalace (v1.2.0)${C.reset} — Memory Palace for AI Skills & MCP Servers
+${C.bold}${C.cyan}🏛️  SkillPalace (v2.0.0)${C.reset} — Memory Palace for AI Skills, MCPs & Cross-Agent Shared Memory
 
 ${C.bold}Usage:${C.reset}
   palace <command> [options]
@@ -156,13 +174,14 @@ ${C.bold}Palace Management:${C.reset}
   add <local-skill-dir> [--room <id>]  Import a local Skill folder directly into the Palace Vault
   scout <query> [--kind all|mcp|skill] Scout GitHub for top-starred Skills & MCPs (auto-uses gh CLI / GITHUB_TOKEN)
   evolve <owner/repo> [--as-mcp]       Import GitHub Skill pack OR register dormant MCP server straight into Vault
-  hooks <install|remove> [--clients]   Install/remove Neural Reflex auto-trigger hooks (Antigravity & Claude Code)
-  reflex --client <antigravity|claude> Internal fast (<15ms) stdin/stdout hook runner
+  hooks <install|remove> [--clients]   Install/remove Neural Reflex + Stop auto-capture hooks (Antigravity & Claude)
+  reflex --client <agy|claude> [--event prompt|stop|precompact]  Internal <15ms hook runner
+  memory <list|search|add|handover|import|sync|stats>            Cross-Agent Shared Memory (Obsidian MD + Git)
   watch                                Real-time auto-ingest watcher for newly installed Skills & MCPs
 
 ${C.bold}Runtime & UI:${C.reset}
-  serve                                Run as stdio MCP server (9 compact meta-tools incl. palace_scout & palace_evolve)
-  ui [--port 4789] [--no-open]         Launch interactive local 2D Memory Palace Web UI
+  serve                                Run as stdio MCP server (12 compact meta-tools: Skills + MCP + Shared Memory)
+  ui [--port 4789] [--daemon|--stop|--status] [--no-open]        Launch interactive 2D Memory Palace Web UI
 `);
 }
 
@@ -176,12 +195,177 @@ async function main() {
 
   if (command === "reflex") {
     const client = flags.client === "claude" ? "claude" : "antigravity";
+    const event = typeof flags.event === "string" ? flags.event.toLowerCase() : "prompt";
     const chunks: Buffer[] = [];
     for await (const chunk of process.stdin) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
-    const output = await runReflexHook(client, Buffer.concat(chunks).toString("utf8"));
+    const stdinText = Buffer.concat(chunks).toString("utf8");
+    const output =
+      event === "stop" || event === "precompact"
+        ? await runStopCaptureHook(client, stdinText, event === "precompact" ? "precompact" : "stop")
+        : await runReflexHook(client, stdinText);
     process.stdout.write(output);
+    return;
+  }
+
+  if (command === "memory") {
+    const sub = (args[0] || "list").toLowerCase();
+    const rest = args.slice(1);
+
+    if (sub === "stats") {
+      const stats = await computeMemoryStats();
+      if (flags.json) {
+        console.log(JSON.stringify(stats, null, 2));
+        return;
+      }
+      console.log(`\n${C.bold}${C.cyan}🧠 SkillPalace Shared Memory Vault${C.reset}`);
+      console.log(`  Directory : ${stats.memoryDir} (Obsidian-compatible Markdown)`);
+      console.log(
+        `  Counts    : ${C.green}${stats.active}${C.reset} active | ${stats.superseded} superseded | ${stats.archived} archived`
+      );
+      console.log(
+        `  Tiers     : evergreen=${stats.byTier.evergreen} | room=${stats.byTier.room} | project=${stats.byTier.project} (handovers=${stats.activeHandovers}) | episodic=${stats.byTier.episodic}`
+      );
+      console.log(
+        `  Agents    : ${Object.entries(stats.byAgent).map(([k, v]) => `${k}(${v})`).join(", ") || "(none)"}`
+      );
+      console.log(
+        `  Git Sync  : ${stats.gitInitialized ? (stats.gitRemote ? `ready (${stats.gitRemote})` : "local git initialized") : "not initialized (run `palace memory sync`)"}\n`
+      );
+      return;
+    }
+
+    if (sub === "add" || sub === "handover") {
+      const isHandover = sub === "handover";
+      const title = isHandover
+        ? typeof flags.title === "string" && flags.title.trim()
+          ? flags.title.trim()
+          : `Project Handover (${new Date().toISOString().slice(0, 16).replace("T", " ")})`
+        : rest[0] || (typeof flags.title === "string" ? flags.title : "");
+      const content = isHandover
+        ? rest.join(" ").trim() || (typeof flags.content === "string" ? flags.content : "")
+        : (typeof flags.content === "string" ? flags.content : rest.slice(1).join(" ")).trim();
+      if (!title || !content) {
+        console.error(
+          isHandover
+            ? "Usage: palace memory handover <summary text> [--cwd <dir>] [--agent <name>]"
+            : "Usage: palace memory add <title> --content <text> [--tier evergreen|room|project|episodic] [--room <id>]"
+        );
+        process.exitCode = 1;
+        return;
+      }
+      const res = await saveMemory({
+        title,
+        content,
+        tier: isHandover
+          ? "project"
+          : typeof flags.tier === "string"
+            ? (flags.tier as MemoryTier)
+            : undefined,
+        kind: isHandover
+          ? "handover"
+          : typeof flags.kind === "string"
+            ? (flags.kind as MemoryKind)
+            : undefined,
+        room: typeof flags.room === "string" ? flags.room : undefined,
+        cwd: typeof flags.cwd === "string" ? flags.cwd : process.cwd(),
+        sourceAgent: typeof flags.agent === "string" ? flags.agent : "cli",
+        supersedes: typeof flags.supersedes === "string" ? flags.supersedes : undefined,
+        tags: typeof flags.tags === "string" ? flags.tags.split(/[,;\s]+/).filter(Boolean) : undefined,
+        importance: typeof flags.importance === "string" ? Number(flags.importance) : undefined
+      });
+      if (flags.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(
+        `${C.green}✓${C.reset} Saved memory ${C.bold}${res.memory.id}${C.reset} [${res.memory.tier}/${res.memory.kind}] → ${res.memory.filePath}`
+      );
+      if (res.supersededIds.length > 0) {
+        console.log(`  Superseded previous: ${res.supersededIds.join(", ")}`);
+      }
+      return;
+    }
+
+    if (sub === "import") {
+      const report = await importLegacyMemories({
+        includeClaude: flags["no-claude"] !== true,
+        cwd: typeof flags.cwd === "string" ? flags.cwd : process.cwd()
+      });
+      if (flags.json) {
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      console.log(
+        `${C.green}✓${C.reset} Legacy Memory Import: scanned ${report.scannedFiles} file(s), imported ${C.bold}${report.imported.length}${C.reset}, skipped ${report.skippedDuplicates} duplicate(s).`
+      );
+      for (const item of report.imported) {
+        console.log(`  - [${item.tier}] ${C.cyan}${item.memoryId}${C.reset} "${item.title}" ← ${item.source}`);
+      }
+      return;
+    }
+
+    if (sub === "sync") {
+      const report = await syncMemoryRepo({
+        remote: typeof flags.remote === "string" ? flags.remote : undefined,
+        message: typeof flags.message === "string" ? flags.message : undefined
+      });
+      if (flags.json) {
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      console.log(`${C.green}✓${C.reset} ${report.summary}`);
+      return;
+    }
+
+    if (sub === "promote" || sub === "archive" || sub === "restore") {
+      const id = rest[0];
+      if (!id) {
+        console.error(`Usage: palace memory ${sub} <memory-id>`);
+        process.exitCode = 1;
+        return;
+      }
+      const res = await manageMemoryRecord({
+        action: sub as "promote" | "archive" | "restore",
+        id,
+        targetTier: typeof flags.tier === "string" ? (flags.tier as MemoryTier) : undefined,
+        room: typeof flags.room === "string" ? flags.room : undefined
+      });
+      console.log(
+        `${C.green}✓${C.reset} Memory ${res.memory.id}: tier=${res.memory.tier}, status=${res.memory.status}`
+      );
+      return;
+    }
+
+    // list or search
+    const all = await loadAllMemories();
+    const query = sub === "search" ? rest.join(" ").trim() : "";
+    const hits = searchMemories(all, {
+      query,
+      cwd: flags.project ? (typeof flags.cwd === "string" ? flags.cwd : process.cwd()) : undefined,
+      room: typeof flags.room === "string" ? flags.room : undefined,
+      tier: typeof flags.tier === "string" ? (flags.tier as MemoryTier) : undefined,
+      kind: typeof flags.kind === "string" ? (flags.kind as MemoryKind) : undefined,
+      includeHistory: Boolean(flags.all),
+      isolateOtherProjects: Boolean(flags.project),
+      limit: typeof flags.limit === "string" ? Number(flags.limit) : 20
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(hits, null, 2));
+      return;
+    }
+    console.log(
+      `\n${C.bold}${C.cyan}🧠 Shared Memories (${hits.length}${query ? ` matching "${query}"` : ""})${C.reset}`
+    );
+    for (const h of hits) {
+      const m = h.memory;
+      const pct = Math.round(computeMemoryStrength(m) * 100);
+      console.log(
+        `  [${m.tier.toUpperCase().padEnd(9)}] ${C.bold}${m.id}${C.reset} (${m.kind} | ${m.sourceAgent} | ${pct}%) — ${m.title}`
+      );
+    }
+    console.log("");
     return;
   }
 
@@ -408,7 +592,7 @@ async function main() {
       `  MCPs    : ${report.summary.mcpsChecked} checked (${report.summary.mcpsBroken} missing path / invalid)`
     );
     console.log(
-      `  Clients : ${report.summary.clientsValid}/${report.summary.clientsChecked} configs valid | Backups: ${report.summary.backupsAvailable}`
+      `  Clients : ${report.summary.clientsValid}/${report.summary.clientsChecked} configs valid | Memories: ${report.summary.memoriesActive} active | Backups: ${report.summary.backupsAvailable}`
     );
     if (report.issues.length > 0) {
       console.log("");
@@ -574,6 +758,107 @@ async function main() {
 
   if (command === "ui") {
     const port = typeof flags.port === "string" ? Number(flags.port) : 4789;
+    const pidFile = getPalacePaths().uiPidFile;
+
+    if (flags.stop) {
+      if (!existsSync(pidFile)) {
+        console.log("No SkillPalace UI daemon PID file found.");
+        return;
+      }
+      try {
+        const info = JSON.parse(await readFile(pidFile, "utf8")) as { pid?: number; port?: number };
+        if (info.pid) {
+          process.kill(info.pid);
+          console.log(`${C.green}✓${C.reset} Stopped SkillPalace UI daemon (PID ${info.pid}).`);
+        }
+      } catch (err) {
+        console.log(
+          `${C.yellow}Note:${C.reset} Daemon process already exited (${err instanceof Error ? err.message : String(err)}).`
+        );
+      }
+      await unlink(pidFile).catch(() => {});
+      return;
+    }
+
+    if (flags.status) {
+      const url = `http://127.0.0.1:${port}/api/state`;
+      try {
+        const resp = await fetch(url, { signal: AbortSignal.timeout(1500) });
+        if (resp.ok) {
+          console.log(`${C.green}✓${C.reset} SkillPalace Web UI is running at http://127.0.0.1:${port}`);
+          return;
+        }
+      } catch {
+        // fall through
+      }
+      console.log(`${C.yellow}○${C.reset} SkillPalace Web UI is not running on port ${port}. Start with: palace ui --daemon`);
+      return;
+    }
+
+    if (flags.daemon) {
+      // Check if already alive first
+      const healthUrl = `http://127.0.0.1:${port}/api/state`;
+      const alreadyUp = await fetch(healthUrl, { signal: AbortSignal.timeout(800) })
+        .then((r) => r.ok)
+        .catch(() => false);
+      if (alreadyUp) {
+        console.log(`${C.green}🏛️  SkillPalace Web UI already running at:${C.reset} http://127.0.0.1:${port}`);
+        if (!flags["no-open"]) openBrowser(`http://127.0.0.1:${port}`);
+        return;
+      }
+
+      let daemonPid: number | undefined;
+      if (process.platform === "win32") {
+        // Use WMI Win32_Process.Create on Windows so the daemon escapes IDE/shell Job Objects
+        const execFileAsync = promisify(execFile);
+        const cmdLine = `"${process.execPath}" "${process.argv[1]}" ui --port ${port} --no-open`;
+        const escaped = cmdLine.replace(/'/g, "''");
+        const psScript = `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${escaped}' }; Write-Output $r.ProcessId`;
+        const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psScript], {
+          timeout: 8000,
+          windowsHide: true
+        });
+        const parsedPid = Number(String(stdout || "").trim().split(/\s+/).pop());
+        if (Number.isFinite(parsedPid) && parsedPid > 0) daemonPid = parsedPid;
+      } else {
+        const child = spawn(
+          process.execPath,
+          [process.argv[1], "ui", "--port", String(port), "--no-open"],
+          { detached: true, stdio: "ignore", windowsHide: true }
+        );
+        child.unref();
+        daemonPid = child.pid;
+      }
+
+      let ready = false;
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        await new Promise((r) => setTimeout(r, 150));
+        ready = await fetch(healthUrl, { signal: AbortSignal.timeout(500) })
+          .then((r) => r.ok)
+          .catch(() => false);
+        if (ready) break;
+      }
+
+      if (!ready) {
+        console.error(`${C.red}Failed to verify SkillPalace UI daemon on port ${port}.${C.reset}`);
+        process.exitCode = 1;
+        return;
+      }
+
+      await writeFile(
+        pidFile,
+        JSON.stringify({ pid: daemonPid, port, startedAt: new Date().toISOString() }, null, 2),
+        "utf8"
+      ).catch(() => {});
+      console.log(
+        `${C.green}🏛️  SkillPalace Web UI daemon started (PID ${daemonPid ?? "?"}):${C.reset} ${C.bold}http://127.0.0.1:${port}${C.reset}`
+      );
+      if (!flags["no-open"]) {
+        openBrowser(`http://127.0.0.1:${port}`);
+      }
+      return;
+    }
+
     // Ensure fresh scan if palace has not been scanned yet
     const st = await loadPalaceState();
     if (Object.keys(st.skills).length === 0 && Object.keys(st.mcpServers).length === 0) {

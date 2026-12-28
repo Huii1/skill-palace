@@ -798,6 +798,7 @@ export function renderPalaceUiHtml(): string {
     <aside class="drawer-pane">
       <nav class="tabs-bar">
         <button class="tab-btn active" data-tab="room" onclick="switchTab('room')">🏛️ 房间</button>
+        <button class="tab-btn" data-tab="memory" onclick="switchTab('memory')">🧠 记忆</button>
         <button class="tab-btn" data-tab="journeys" onclick="switchTab('journeys')">🧭 路线</button>
         <button class="tab-btn" data-tab="review" onclick="switchTab('review')">🎯 复习</button>
         <button class="tab-btn" data-tab="locate" onclick="switchTab('locate')">🔍 定位</button>
@@ -833,6 +834,11 @@ export function renderPalaceUiHtml(): string {
     let SEARCH_LIT_ROOMS = new Set();
     let ROOM_FILTER = "";
     let DRILL_INDEX = 0;
+    let LAST_DRILL_FEEDBACK = null;
+    let MEM_FILTER_TIER = "all";
+    let MEM_FILTER_AGENT = "all";
+    let MEM_FILTER_QUERY = "";
+    let MEM_INCLUDE_HISTORY = false;
 
     // Physical Pointer Drag State
     let DRAG = null;
@@ -1194,6 +1200,7 @@ export function renderPalaceUiHtml(): string {
     function renderRightDrawer() {
       const box = document.getElementById("drawerScroll");
       if (ACTIVE_TAB === "room") renderRoomTab(box);
+      else if (ACTIVE_TAB === "memory") renderMemoryTab(box);
       else if (ACTIVE_TAB === "journeys") renderJourneysTab(box);
       else if (ACTIVE_TAB === "review") renderReviewTab(box);
       else if (ACTIVE_TAB === "scout") renderScoutTab(box);
@@ -1276,7 +1283,226 @@ export function renderPalaceUiHtml(): string {
       html += '<div class="shelf-label"><span>Skill 典籍书架</span><span>' + rSkills.length + "</span></div>";
       html += rSkills.length ? rSkills.map((s) => renderCap("skill", s)).join("") : '<div style="font-size:12px;color:var(--ink-muted);padding:4px 0;">此房间暂无 Skill</div>';
 
+      const rMems = (DATA.sharedMemories || [])
+        .filter((m) => m.status === "active" && m.room === room.id && (!q || m.title.toLowerCase().includes(q) || m.content.toLowerCase().includes(q)));
+      html +=
+        '<div class="shelf-label"><span>🧠 跨端记忆卷轴（Obsidian 明文共享）</span><span>' +
+        rMems.length +
+        ' <button class="mini-btn" style="margin-left:6px;" onclick="openMemoryEditor(null, \\'' + room.id + '\\')">+ 记一条</button></span></div>';
+      html += rMems.length
+        ? rMems.map((m) => renderMemoryCard(m)).join("")
+        : '<div style="font-size:12px;color:var(--ink-muted);padding:4px 0;">此房间暂无跨端记忆。点右侧「+ 记一条」或让任意 Agent 调 palace_remember 自动沉淀。</div>';
+
       box.innerHTML = html;
+    }
+
+    function renderMemoryCard(m) {
+      const pct = Math.round((m.strength ?? 1) * 100);
+      const tierLabels = { evergreen: "常青铁律", room: "房间经验", project: "项目记忆", episodic: "情景日志" };
+      const barColor = pct >= 75 ? "var(--link-stroke)" : pct >= 45 ? "var(--highlight)" : "var(--signal)";
+      const preview = (m.content || "").replace(/\s+/g, " ").trim().slice(0, 130);
+      return (
+        '<div class="cap-row" style="' + (m.status !== "active" ? "opacity:0.65;" : "") + '">' +
+          '<div class="cap-top">' +
+            '<div class="cap-title-group">' +
+              '<span class="kind-stamp ' + (m.tier === "evergreen" ? "mcp" : "skill") + '">' + esc(tierLabels[m.tier] || m.tier) + '</span>' +
+              '<span class="cap-name" onclick="openMemoryDetail(\\'' + esc(m.id) + '\\')">' + esc(m.title) + '</span>' +
+            '</div>' +
+            '<div class="cap-actions">' +
+              '<span class="tag">' + esc(m.sourceAgent) + '</span>' +
+              (m.status === "active" && m.tier !== "evergreen"
+                ? '<button class="mini-btn" onclick="memoryAction(\\'' + esc(m.id) + '\\', \\'promote\\', \\'evergreen\\')" title="晋升为永不衰减常青铁律">⬆常青</button>'
+                : "") +
+              (m.status === "active"
+                ? '<button class="mini-btn" onclick="memoryAction(\\'' + esc(m.id) + '\\', \\'archive\\')">归档</button>'
+                : '<button class="mini-btn active-pin" onclick="memoryAction(\\'' + esc(m.id) + '\\', \\'restore\\')">恢复</button>') +
+            '</div>' +
+          '</div>' +
+          '<div class="cap-desc">' + esc(preview) + (m.content.length > 130 ? "…" : "") + '</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:11.5px;color:var(--ink-muted);flex-wrap:wrap;">' +
+            '<span style="display:inline-flex;align-items:center;gap:4px;">鲜活度 <strong style="color:' + barColor + '">' + pct + '%</strong></span>' +
+            '<div style="width:54px;height:5px;background:var(--line);overflow:hidden;"><div style="width:' + pct + '%;height:100%;background:' + barColor + ';"></div></div>' +
+            '<span>类型:' + esc(m.kind) + '</span>' +
+            (m.projectName ? '<span class="tag">项目:' + esc(m.projectName) + '</span>' : "") +
+            (m.room ? '<span class="tag">房间:' + esc(m.room) + '</span>' : "") +
+            (m.promoteSuggested ? '<span class="tag pin">✨ 建议晋升</span>' : "") +
+            (m.status === "superseded" ? '<span class="tag" style="color:var(--signal)">已被取代→' + esc(m.supersededBy || "") + '</span>' : "") +
+            ((m.links || []).slice(0, 3).map((l) => '<span class="link-chip" onclick="openMemoryDetail(\\'' + esc(l) + '\\')">[[' + esc(l) + ']]</span>').join("")) +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    function renderMemoryTab(box) {
+      const stats = DATA.sharedMemoryStats || {
+        active: 0,
+        byTier: { evergreen: 0, room: 0, project: 0, episodic: 0 },
+        byAgent: {},
+        activeHandovers: 0,
+        gitInitialized: false
+      };
+      const allMems = DATA.sharedMemories || [];
+      const agents = Array.from(new Set(allMems.map((m) => m.sourceAgent))).sort();
+      const q = MEM_FILTER_QUERY.trim().toLowerCase();
+
+      const filtered = allMems.filter((m) => {
+        if (!MEM_INCLUDE_HISTORY && m.status !== "active") return false;
+        if (MEM_FILTER_TIER !== "all" && m.tier !== MEM_FILTER_TIER) return false;
+        if (MEM_FILTER_AGENT !== "all" && m.sourceAgent !== MEM_FILTER_AGENT) return false;
+        if (q && !(m.title.toLowerCase().includes(q) || m.content.toLowerCase().includes(q) || (m.tags || []).join(" ").toLowerCase().includes(q))) {
+          return false;
+        }
+        return true;
+      });
+
+      let html =
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">' +
+          '<div><h3 style="margin:0;font-family:var(--font-display);font-size:17px;">🧠 跨 Agent 共享记忆中枢</h3>' +
+          '<div style="font-size:11.5px;color:var(--ink-muted);">Obsidian 明文双链 · 10 大客户端实时互通 · 生物抗遗忘与取代链</div></div>' +
+          '<button class="btn solid" onclick="openMemoryEditor()">+ 记一条记忆</button>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px;">' +
+          '<div class="meter-cell"><strong>' + stats.active + '</strong><span>活跃记忆</span></div>' +
+          '<div class="meter-cell"><strong style="color:var(--link-stroke)">' + (stats.byTier?.evergreen || 0) + '</strong><span>常青铁律</span></div>' +
+          '<div class="meter-cell"><strong style="color:var(--highlight)">' + (stats.activeHandovers || 0) + '</strong><span>项目交接单</span></div>' +
+          '<div class="meter-cell"><strong>' + Object.keys(stats.byAgent || {}).length + '</strong><span>协作 Agent</span></div>' +
+        '</div>' +
+        '<div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap;">' +
+          '<button class="btn" onclick="importLegacyMemoriesUi()">📥 吸纳存量记忆</button>' +
+          '<button class="btn" onclick="syncMemoryGitUi()">🔄 Git 一键同步' + (stats.gitInitialized ? " ✓" : "") + '</button>' +
+          '<button class="btn" onclick="openMemoryDirUi()">📂 打开 Obsidian 目录</button>' +
+        '</div>' +
+        '<div class="filter-row" style="flex-wrap:wrap;">' +
+          '<input class="input" style="min-width:160px;" value="' + esc(MEM_FILTER_QUERY) + '" placeholder="检索记忆标题、正文、标签..." oninput="MEM_FILTER_QUERY=this.value;renderRightDrawer()" />' +
+          '<select class="input" style="max-width:115px;" onchange="MEM_FILTER_TIER=this.value;renderRightDrawer()">' +
+            '<option value="all"' + (MEM_FILTER_TIER === "all" ? " selected" : "") + '>全部层级</option>' +
+            '<option value="evergreen"' + (MEM_FILTER_TIER === "evergreen" ? " selected" : "") + '>常青铁律</option>' +
+            '<option value="room"' + (MEM_FILTER_TIER === "room" ? " selected" : "") + '>房间经验</option>' +
+            '<option value="project"' + (MEM_FILTER_TIER === "project" ? " selected" : "") + '>项目交接</option>' +
+            '<option value="episodic"' + (MEM_FILTER_TIER === "episodic" ? " selected" : "") + '>情景日志</option>' +
+          '</select>' +
+          '<select class="input" style="max-width:115px;" onchange="MEM_FILTER_AGENT=this.value;renderRightDrawer()">' +
+            '<option value="all"' + (MEM_FILTER_AGENT === "all" ? " selected" : "") + '>全部 Agent</option>' +
+            agents.map((a) => '<option value="' + esc(a) + '"' + (MEM_FILTER_AGENT === a ? " selected" : "") + '>' + esc(a) + '</option>').join("") +
+          '</select>' +
+        '</div>' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-muted);margin-bottom:8px;cursor:pointer;">' +
+          '<input type="checkbox" ' + (MEM_INCLUDE_HISTORY ? "checked " : "") + 'onchange="MEM_INCLUDE_HISTORY=this.checked;renderRightDrawer()" /> 显示已被取代 / 已归档的历史记忆演变链' +
+        '</label>';
+
+      if (filtered.length === 0) {
+        html +=
+          '<div class="mnemonic-plaque">' +
+            '<div class="mnemonic-head"><span>🧠 共享记忆库已就绪</span></div>' +
+            '<div class="mnemonic-text">点击上方「+ 记一条记忆」或「📥 吸纳存量记忆」，或在 Antigravity / Claude Code / Codex / DSH 中对话自动沉淀，全客户端即刻共享不遗忘！</div>' +
+          '</div>';
+      } else {
+        html += filtered.map((m) => renderMemoryCard(m)).join("");
+      }
+
+      box.innerHTML = html;
+    }
+
+    function openMemoryEditor(existingId = null, defaultRoom = "") {
+      const m = existingId ? (DATA.sharedMemories || []).find((x) => x.id === existingId) : null;
+      const roomOpts = '<option value="">(不绑定特定房间)</option>' +
+        DATA.state.rooms.map((r) => '<option value="' + r.id + '"' + ((m?.room || defaultRoom) === r.id ? " selected" : "") + '>' + esc(r.nameZh) + ' (' + r.id + ')</option>').join("");
+      openModal(
+        m ? "✏️ 编辑跨端记忆：" + m.title : "🧠 新增跨 Agent 共享记忆（Obsidian Markdown）",
+        '<div style="display:grid;gap:10px;">' +
+          '<input id="memTitle" class="input" placeholder="记忆标题（例如：西门子博途外部源必须 UTF-8 BOM + CRLF）" value="' + esc(m?.title || "") + '" />' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">' +
+            '<select id="memTier" class="input">' +
+              '<option value="evergreen"' + (m?.tier === "evergreen" ? " selected" : "") + '>L0 常青铁律（永不衰减）</option>' +
+              '<option value="room"' + ((m?.tier || (defaultRoom ? "room" : "")) === "room" ? " selected" : "") + '>L1 房间领域经验</option>' +
+              '<option value="project"' + (m?.tier === "project" ? " selected" : "") + '>L2 项目交接/决策</option>' +
+              '<option value="episodic"' + (m?.tier === "episodic" ? " selected" : "") + '>L3 情景日志</option>' +
+            '</select>' +
+            '<select id="memKind" class="input">' +
+              '<option value="rule"' + (m?.kind === "rule" ? " selected" : "") + '>铁律 rule</option>' +
+              '<option value="pitfall"' + (m?.kind === "pitfall" ? " selected" : "") + '>踩坑 pitfall</option>' +
+              '<option value="decision"' + (m?.kind === "decision" ? " selected" : "") + '>决策 decision</option>' +
+              '<option value="handover"' + (m?.kind === "handover" ? " selected" : "") + '>交接 handover</option>' +
+              '<option value="preference"' + (m?.kind === "preference" ? " selected" : "") + '>偏好 preference</option>' +
+              '<option value="fact"' + (m?.kind === "fact" ? " selected" : "") + '>事实 fact</option>' +
+            '</select>' +
+            '<select id="memRoom" class="input">' + roomOpts + '</select>' +
+          '</div>' +
+          '<input id="memTags" class="input" placeholder="标签（逗号分隔，例如：博途, 规范, 避坑）" value="' + esc((m?.tags || []).join(", ")) + '" />' +
+          '<textarea id="memContent" class="input" rows="7" placeholder="支持标准 Markdown 与 [[双链]]，保存后所有 10 个 AI 客户端立刻共享可读...">' + esc(m?.content || "") + '</textarea>' +
+          '<button class="btn solid" onclick="saveMemoryFromModal(' + (m ? "\\'" + esc(m.id) + "\\'" : "null") + ')">💾 写入共享记忆库</button>' +
+        '</div>'
+      );
+    }
+
+    async function saveMemoryFromModal(existingId) {
+      const title = document.getElementById("memTitle").value.trim();
+      const content = document.getElementById("memContent").value.trim();
+      if (!title || !content) return showToast("请填写标题和正文内容");
+      await api("/api/memories", {
+        method: "POST",
+        body: JSON.stringify({
+          id: existingId || undefined,
+          title,
+          content,
+          tier: document.getElementById("memTier").value,
+          kind: document.getElementById("memKind").value,
+          room: document.getElementById("memRoom").value,
+          tags: document.getElementById("memTags").value
+        })
+      });
+      closeModal();
+      showToast("✅ 已写入跨端记忆库（全客户端即时生效）");
+      await loadData(true);
+    }
+
+    function openMemoryDetail(id) {
+      const m = (DATA.sharedMemories || []).find((x) => x.id === id);
+      if (!m) {
+        if (DATA.state.skills[id]) return openCapabilityDetail("skill", id);
+        if (DATA.state.mcpServers[id]) return openCapabilityDetail("mcp", id);
+        return showToast("未找到记忆或能力：" + id);
+      }
+      openModal(
+        "🧠 " + m.title + "（" + m.id + "）",
+        '<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">' +
+          '<button class="btn solid" onclick="openMemoryEditor(\\'' + esc(m.id) + '\\')">✏️ 编辑</button>' +
+          (m.tier !== "evergreen" ? '<button class="btn" onclick="closeModal();memoryAction(\\'' + esc(m.id) + '\\', \\'promote\\', \\'evergreen\\')">⬆ 晋升常青铁律</button>' : "") +
+          (m.status === "active" ? '<button class="btn" onclick="closeModal();memoryAction(\\'' + esc(m.id) + '\\', \\'archive\\')">归档</button>' : '<button class="btn" onclick="closeModal();memoryAction(\\'' + esc(m.id) + '\\', \\'restore\\')">恢复</button>') +
+          '<span class="tag">来源: ' + esc(m.sourceAgent) + '</span>' +
+          '<span class="tag">召回: ' + (m.recallCount || 0) + ' 次</span>' +
+          '<span class="tag">文件: ' + esc(m.relPath) + '</span>' +
+        '</div>' +
+        '<pre class="code-view">' + esc(m.content) + '</pre>'
+      );
+    }
+
+    async function memoryAction(id, action, targetTier) {
+      await api("/api/memories/action", {
+        method: "POST",
+        body: JSON.stringify({ id, action, targetTier })
+      });
+      showToast("已执行记忆治理操作：" + action);
+      await loadData(true);
+    }
+
+    async function importLegacyMemoriesUi() {
+      showToast("正在扫描并无损吸纳存量记忆...");
+      const rep = await api("/api/memories/import", { method: "POST", body: JSON.stringify({}) });
+      showToast("📥 扫描 " + rep.scannedFiles + " 份，新吸纳 " + rep.imported.length + " 条（跳过重复 " + rep.skippedDuplicates + " 条）");
+      await loadData(true);
+    }
+
+    async function syncMemoryGitUi() {
+      showToast("正在执行记忆库 Git 同步...");
+      const rep = await api("/api/memories/sync", { method: "POST", body: JSON.stringify({}) });
+      showToast("🔄 " + rep.summary);
+      await loadData(true);
+    }
+
+    async function openMemoryDirUi() {
+      const res = await api("/api/memories/open-dir", { method: "POST", body: JSON.stringify({}) });
+      showToast("📂 已打开记忆库目录：" + res.opened);
     }
 
     function renderJourneysTab(box) {
@@ -1641,10 +1867,11 @@ export function renderPalaceUiHtml(): string {
       const report = await api("/api/doctor");
       const s = report.summary;
       const header =
-        '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px;">' +
+        '<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:14px;">' +
           '<div class="meter-cell"><strong>' + s.skillsChecked + '</strong><span>Skills 正常 (' + s.skillsBroken + ' 缺失)</span></div>' +
           '<div class="meter-cell"><strong>' + s.mcpsChecked + '</strong><span>MCPs (' + s.mcpsBroken + ' 路径异常)</span></div>' +
           '<div class="meter-cell"><strong>' + s.clientsValid + "/" + s.clientsChecked + '</strong><span>客户端配置有效</span></div>' +
+          '<div class="meter-cell"><strong>' + (s.memoriesActive ?? 0) + '</strong><span>活跃跨端记忆</span></div>' +
           '<div class="meter-cell"><strong>' + s.backupsAvailable + '</strong><span>可用无损快照</span></div>' +
         "</div>";
       const issuesHtml =

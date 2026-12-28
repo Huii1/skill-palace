@@ -7,6 +7,18 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema
 } from "@modelcontextprotocol/sdk/types.js";
+import {
+  computeMemoryStrength,
+  searchMemories
+} from "../core/memory-search.js";
+import {
+  computeMemoryStats,
+  loadAllMemories,
+  manageMemoryRecord,
+  resolveProjectIdentity,
+  saveMemory,
+  touchRecalledMemories
+} from "../core/memory-store.js";
 import { searchPalace } from "../core/search.js";
 import { evolveFromGitHubRepo, scoutGitHubCapabilities } from "../core/scout.js";
 import {
@@ -23,7 +35,7 @@ import {
   savePalaceState
 } from "../core/store.js";
 import { estimateServerSchemaTokens } from "../core/token-audit.js";
-import type { PalaceState } from "../core/types.js";
+import type { MemoryKind, MemoryTier, PalaceState } from "../core/types.js";
 import { LazyMcpPool } from "./pool.js";
 
 export interface AutoIngestCallbackResult {
@@ -75,7 +87,7 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
   let lastAutoIngestAt = 0;
 
   const server = new Server(
-    { name: "skill-palace", version: "1.2.0" },
+    { name: "skill-palace", version: "2.0.0" },
     { capabilities: { tools: { listChanged: true } } }
   );
 
@@ -297,6 +309,162 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
             },
             required: ["repo"]
           }
+        },
+        {
+          name: "palace_remember",
+          description:
+            "Cross-Agent Shared Memory Writer: save a durable Markdown note (Obsidian-compatible) or project handover readable by ALL AI clients (Antigravity, Claude Code, Codex, DSH, Cursor, etc.). Supports 4 tiers (evergreen/room/project/episodic) and Supersede chains to replace outdated decisions cleanly.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              title: {
+                type: "string",
+                description: "Concise, searchable memory title"
+              },
+              content: {
+                type: "string",
+                description: "Structured Markdown content (supports [[wikilinks]] to related memories or skills)"
+              },
+              tier: {
+                type: "string",
+                enum: ["evergreen", "room", "project", "episodic"],
+                description: "Memory tier: evergreen (never decays), room (domain knowledge), project (cwd-isolated), episodic (decays unless reinforced)"
+              },
+              kind: {
+                type: "string",
+                enum: ["rule", "decision", "pitfall", "handover", "preference", "fact"],
+                description: "Memory category; use 'handover' when pausing or switching agents in a project"
+              },
+              room: {
+                type: "string",
+                description: "Optional palace room ID to anchor domain memories"
+              },
+              cwd: {
+                type: "string",
+                description: "Project directory path for automatic projectKey binding & isolation"
+              },
+              source_agent: {
+                type: "string",
+                description: "Originating client/agent name (e.g., antigravity, claude, codex, dsh, cursor)"
+              },
+              supersedes: {
+                type: "string",
+                description: "Optional old memory ID superseded by this newer fact/decision"
+              },
+              links: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional Obsidian [[wikilink]] targets (memory IDs or skill IDs)"
+              },
+              tags: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional tags for fast filtering"
+              },
+              importance: {
+                type: "number",
+                description: "Importance 1..5 (default: 5 for evergreen, 4 for handover/pitfall, 3 otherwise)"
+              }
+            },
+            required: ["title", "content"]
+          }
+        },
+        {
+          name: "palace_recall",
+          description:
+            "Cross-Agent Shared Memory Recall: retrieve project handovers, evergreen rules, room pitfalls, and past decisions written by ANY AI client in this workspace. Automatically isolates other projects and reinforces recalled memories against forgetting.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              query: {
+                type: "string",
+                description: "Optional search query (Chinese or English). Omit with cwd to fetch latest project handover + core memories."
+              },
+              cwd: {
+                type: "string",
+                description: "Current project working directory for automatic project handover & isolation"
+              },
+              room: {
+                type: "string",
+                description: "Optional palace room ID filter"
+              },
+              tier: {
+                type: "string",
+                enum: ["evergreen", "room", "project", "episodic"],
+                description: "Optional memory tier filter"
+              },
+              kind: {
+                type: "string",
+                enum: ["rule", "decision", "pitfall", "handover", "preference", "fact"],
+                description: "Optional memory kind filter"
+              },
+              limit: {
+                type: "number",
+                description: "Max memories to return (default 6, max 25)"
+              },
+              brief_only: {
+                type: "boolean",
+                description: "Return compact 1-line summaries instead of full Markdown bodies to save tokens"
+              },
+              include_history: {
+                type: "boolean",
+                description: "Include superseded and archived memories (default false)"
+              }
+            }
+          }
+        },
+        {
+          name: "palace_memory_manage",
+          description:
+            "Shared Memory Governance: promote episodic memories to room/evergreen, supersede outdated facts, archive/restore notes, add bidirectional [[wikilinks]], or inspect cross-agent memory timeline & stats.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              action: {
+                type: "string",
+                enum: ["promote", "supersede", "archive", "restore", "link", "timeline", "stats"],
+                description: "Governance operation to run"
+              },
+              id: {
+                type: "string",
+                description: "Target memory ID (required for promote/supersede/archive/restore/link)"
+              },
+              target_tier: {
+                type: "string",
+                enum: ["evergreen", "room", "project", "episodic"],
+                description: "Destination tier when promoting or superseding"
+              },
+              room: {
+                type: "string",
+                description: "Optional room ID when promoting to room tier"
+              },
+              link_to: {
+                type: "string",
+                description: "Peer memory/skill ID for action='link'"
+              },
+              replacement_title: {
+                type: "string",
+                description: "Optional new title for action='supersede'"
+              },
+              replacement_content: {
+                type: "string",
+                description: "New content for action='supersede'"
+              },
+              source_agent: {
+                type: "string",
+                description: "Originating agent name"
+              },
+              cwd: {
+                type: "string",
+                description: "Optional cwd filter for action='timeline'"
+              },
+              limit: {
+                type: "number",
+                description: "Max entries for action='timeline' (default 15)"
+              }
+            },
+            required: ["action"]
+          }
         }
       ]
     };
@@ -353,12 +521,27 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
 
       const pinnedSkills = skills.filter((s) => s.pinned).map((s) => s.id);
       const pinnedMcps = mcps.filter((m) => m.pinned).map((m) => m.id);
+      const memStats = await computeMemoryStats().catch(() => null);
+      const projId = resolveProjectIdentity(cwd);
+      const allMems = memStats && memStats.active > 0 ? await loadAllMemories().catch(() => []) : [];
+      const activeHandover = projId
+        ? allMems.find((m) => m.status === "active" && m.kind === "handover" && m.projectKey === projId.projectKey)
+        : undefined;
+
       lines.push("");
       lines.push(
         `## Hot Pocket (Pinned Native): ${pinnedSkills.length} Skills [${pinnedSkills.join(", ") || "none"}], ${pinnedMcps.length} MCPs [${pinnedMcps.join(", ") || "none"}]`
       );
+      if (memStats) {
+        lines.push(
+          `## Shared Memory Vault: ${memStats.active} active notes (Evergreen: ${memStats.byTier.evergreen}, Rooms: ${memStats.byTier.room}, Projects: ${memStats.byTier.project}, Episodic: ${memStats.byTier.episodic})` +
+            (activeHandover
+              ? ` | Active Handover for \`${projId?.projectName}\` from \`${activeHandover.sourceAgent}\`: "${activeHandover.title}"`
+              : "")
+        );
+      }
       lines.push(
-        "Next step: call `palace_enter(room)` to browse a room, or `palace_locate(query)` to search directly across all rooms."
+        "Next step: call `palace_enter(room)` to browse a room, `palace_locate(query)` to search capabilities, or `palace_recall(cwd)` to pull cross-agent project memories."
       );
       return textResult(lines.join("\n"));
     }
@@ -429,9 +612,23 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
         }
       }
 
+      const roomMemories = (await loadAllMemories().catch(() => [])).filter(
+        (m) => m.status === "active" && m.room === room.id
+      );
+      if (roomMemories.length > 0) {
+        lines.push("");
+        lines.push(`## Shared Memory Scrolls (${roomMemories.length})`);
+        for (const mem of roomMemories.slice(0, 8)) {
+          const strengthPct = Math.round(computeMemoryStrength(mem) * 100);
+          lines.push(
+            `- **\`${mem.id}\`** [${mem.kind} | ${mem.sourceAgent} | ${strengthPct}%]: ${mem.title}`
+          );
+        }
+      }
+
       lines.push("");
       lines.push(
-        "Next step: `palace_draw_skill(skill_id)` to read a Skill, or `palace_inspect_tool(server_id)` to open an MCP cabinet."
+        "Next step: `palace_draw_skill(skill_id)` to read a Skill, `palace_inspect_tool(server_id)` to open an MCP cabinet, or `palace_recall(room)` for full memory scrolls."
       );
       return textResult(lines.join("\n"));
     }
@@ -756,6 +953,185 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return textResult(`Failed to evolve from "${repo}": ${msg}`, true);
+      }
+    }
+
+    if (name === "palace_remember") {
+      const title = String(args.title || "").trim();
+      const content = String(args.content || "").trim();
+      if (!title || !content) {
+        return textResult("Missing required parameters: title and content", true);
+      }
+      try {
+        const { memory, supersededIds } = await saveMemory({
+          title,
+          content,
+          tier: typeof args.tier === "string" ? (args.tier as MemoryTier) : undefined,
+          kind: typeof args.kind === "string" ? (args.kind as MemoryKind) : undefined,
+          room: typeof args.room === "string" && args.room.trim() ? args.room.trim() : undefined,
+          cwd: typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : cwd,
+          sourceAgent:
+            typeof args.source_agent === "string" && args.source_agent.trim()
+              ? args.source_agent.trim()
+              : "mcp-agent",
+          supersedes:
+            typeof args.supersedes === "string" && args.supersedes.trim()
+              ? args.supersedes.trim()
+              : undefined,
+          links: Array.isArray(args.links) ? args.links.map(String) : undefined,
+          tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
+          importance: typeof args.importance === "number" ? args.importance : undefined
+        });
+
+        const lines = [
+          `# 🧠 Memory Saved: ${memory.title} (\`${memory.id}\`)`,
+          `- Tier: \`${memory.tier}\` | Kind: \`${memory.kind}\` | Source: \`${memory.sourceAgent}\` | Importance: ${memory.importance}/5`,
+          `- File: \`${memory.filePath}\` (Obsidian-compatible Markdown)`
+        ];
+        if (memory.room) lines.push(`- Room: \`${memory.room}\``);
+        if (memory.projectKey) lines.push(`- Project: \`${memory.projectName || memory.projectKey}\` (\`${memory.projectKey}\`)`);
+        if (supersededIds.length > 0) {
+          lines.push(`- Superseded old memory ID(s): \`${supersededIds.join("`, `")}\` (preserved in history, excluded from active recall)`);
+        }
+        return textResult(lines.join("\n"));
+      } catch (err) {
+        return textResult(
+          `Failed to save memory: ${err instanceof Error ? err.message : String(err)}`,
+          true
+        );
+      }
+    }
+
+    if (name === "palace_recall") {
+      const query = typeof args.query === "string" ? args.query.trim() : "";
+      const recallCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : cwd;
+      const roomFilter = typeof args.room === "string" && args.room.trim() ? args.room.trim() : undefined;
+      const tierFilter = typeof args.tier === "string" ? (args.tier as MemoryTier) : undefined;
+      const kindFilter = typeof args.kind === "string" ? (args.kind as MemoryKind) : undefined;
+      const limit = typeof args.limit === "number" ? Math.max(1, Math.min(args.limit, 25)) : 6;
+      const briefOnly = args.brief_only === true;
+      const includeHistory = args.include_history === true;
+
+      const all = await loadAllMemories();
+      const hits = searchMemories(all, {
+        query,
+        cwd: recallCwd,
+        room: roomFilter,
+        tier: tierFilter,
+        kind: kindFilter,
+        limit,
+        includeHistory,
+        isolateOtherProjects: true,
+        config
+      });
+
+      if (hits.length === 0) {
+        const proj = resolveProjectIdentity(recallCwd);
+        return textResult(
+          `No matching shared memories found${query ? ` for "${query}"` : ""}${proj ? ` in project "${proj.projectName}"` : ""}. ` +
+            "Use `palace_remember` to record key decisions, pitfalls, or project handovers for cross-agent recall."
+        );
+      }
+
+      // Spaced reinforcement: strengthen active recalled memories against forgetting
+      const activeIds = hits.filter((h) => h.memory.status === "active").map((h) => h.memory.id);
+      await touchRecalledMemories(activeIds).catch(() => {});
+
+      const proj = resolveProjectIdentity(recallCwd);
+      const lines: string[] = [
+        `# 🧠 Cross-Agent Memory Recall (${hits.length} hit${hits.length > 1 ? "s" : ""})`,
+        ...(proj ? [`Workspace Project: \`${proj.projectName}\` (\`${proj.projectKey}\`)`] : []),
+        ""
+      ];
+
+      for (const hit of hits) {
+        const m = hit.memory;
+        const strengthPct = Math.round(hit.strength * 100);
+        const badges = [
+          m.tier.toUpperCase(),
+          m.kind,
+          `by:${m.sourceAgent}`,
+          `strength:${strengthPct}%`,
+          ...(m.status !== "active" ? [`status:${m.status}`] : []),
+          ...(hit.promoteSuggested ? ["SUGGEST_PROMOTE"] : [])
+        ].join(" | ");
+
+        if (briefOnly) {
+          const flat = m.content.replace(/\s+/g, " ").trim();
+          const clip = flat.length > 140 ? `${flat.slice(0, 137)}...` : flat;
+          lines.push(`- **\`${m.id}\`** [${badges}] **${m.title}** — ${clip}`);
+        } else {
+          lines.push(`## ${m.title} (\`${m.id}\`)`);
+          lines.push(`> ${badges} | Updated: ${m.updatedAt.slice(0, 16).replace("T", " ")} | Recalls: ${m.recallCount + 1}`);
+          if (m.room) lines.push(`> Room: \`${m.room}\``);
+          if (m.links.length > 0) lines.push(`> Links: ${m.links.map((l) => `[[${l}]]`).join(", ")}`);
+          if (m.supersededBy) lines.push(`> Superseded By: \`${m.supersededBy}\``);
+          lines.push("");
+          lines.push(m.content);
+          lines.push("");
+        }
+      }
+
+      return textResult(lines.join("\n"));
+    }
+
+    if (name === "palace_memory_manage") {
+      const action = String(args.action || "").trim();
+      try {
+        if (action === "stats") {
+          const stats = await computeMemoryStats();
+          return textResult(JSON.stringify(stats, null, 2));
+        }
+
+        if (action === "timeline") {
+          const all = await loadAllMemories();
+          const limit = typeof args.limit === "number" ? Math.max(1, Math.min(args.limit, 40)) : 15;
+          const proj =
+            typeof args.cwd === "string" && args.cwd.trim()
+              ? resolveProjectIdentity(args.cwd.trim())
+              : null;
+          const filtered = proj
+            ? all.filter((m) => m.projectKey === proj.projectKey || m.tier === "evergreen")
+            : all;
+          const lines = [
+            `# 🕰️ Cross-Agent Memory Timeline (${Math.min(limit, filtered.length)}/${filtered.length})`,
+            ""
+          ];
+          for (const m of filtered.slice(0, limit)) {
+            const pct = Math.round(computeMemoryStrength(m) * 100);
+            lines.push(
+              `- ${m.updatedAt.slice(0, 16).replace("T", " ")} | \`${m.id}\` [${m.tier}/${m.kind}/${m.status}] by \`${m.sourceAgent}\` (${pct}%) — **${m.title}**` +
+                (m.supersededBy ? ` → superseded by \`${m.supersededBy}\`` : "")
+            );
+          }
+          return textResult(lines.join("\n"));
+        }
+
+        const id = String(args.id || "").trim();
+        if (!id) return textResult(`Missing required parameter "id" for action="${action}".`, true);
+
+        const res = await manageMemoryRecord({
+          action: action as "promote" | "supersede" | "archive" | "restore" | "link",
+          id,
+          targetTier: typeof args.target_tier === "string" ? (args.target_tier as MemoryTier) : undefined,
+          room: typeof args.room === "string" ? args.room : undefined,
+          linkTo: typeof args.link_to === "string" ? args.link_to : undefined,
+          replacementTitle:
+            typeof args.replacement_title === "string" ? args.replacement_title : undefined,
+          replacementContent:
+            typeof args.replacement_content === "string" ? args.replacement_content : undefined,
+          sourceAgent: typeof args.source_agent === "string" ? args.source_agent : "mcp-agent"
+        });
+
+        return textResult(
+          `✓ Memory governance "${action}" applied on \`${res.memory.id}\` (tier=\`${res.memory.tier}\`, status=\`${res.memory.status}\`, file=\`${res.memory.filePath}\`).` +
+            (res.related ? ` Related updated: \`${res.related.id}\` (status=\`${res.related.status}\`).` : "")
+        );
+      } catch (err) {
+        return textResult(
+          `Memory governance failed: ${err instanceof Error ? err.message : String(err)}`,
+          true
+        );
       }
     }
 

@@ -11,6 +11,10 @@ export interface PalacePaths {
   ingestStateJson: string;
   vaultDir: string;
   vaultSkillsDir: string;
+  memoryDir: string;
+  memoryIndexCacheJson: string;
+  reflexDedupJson: string;
+  uiPidFile: string;
   backupsDir: string;
   logsDir: string;
 }
@@ -32,6 +36,8 @@ export function getPalacePaths(): PalacePaths {
   const rootOverride = process.env.SKILL_PALACE_HOME?.trim();
   const root = rootOverride ? resolve(rootOverride) : join(userHome, ".skill-palace");
   const vaultDir = join(root, "vault");
+  const memoryOverride = process.env.SKILL_PALACE_MEMORY_DIR?.trim();
+  const memoryDir = memoryOverride ? resolve(memoryOverride) : join(root, "memory");
 
   return {
     userHome,
@@ -43,6 +49,10 @@ export function getPalacePaths(): PalacePaths {
     ingestStateJson: join(root, "ingest-state.json"),
     vaultDir,
     vaultSkillsDir: join(vaultDir, "skills"),
+    memoryDir,
+    memoryIndexCacheJson: join(memoryDir, ".index-cache.json"),
+    reflexDedupJson: join(root, "reflex-dedup.json"),
+    uiPidFile: join(root, "ui.pid"),
     backupsDir: join(root, "backups"),
     logsDir: join(root, "logs")
   };

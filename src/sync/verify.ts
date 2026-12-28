@@ -64,21 +64,23 @@ export async function runPalaceVerify(options: VerifyOptions = {}): Promise<Veri
   }
 
   try {
-    await runCheck("Gateway Stdio Handshake & 9 Meta-Tools", async () => {
+    await runCheck("Gateway Stdio Handshake & 12 Meta-Tools", async () => {
       await client.connect(transport);
       const res = await client.listTools();
-      if (res.tools.length !== 9) {
-        throw new Error(`Expected 9 meta-tools, got ${res.tools.length}`);
+      if (res.tools.length !== 12) {
+        throw new Error(`Expected 12 meta-tools, got ${res.tools.length}`);
       }
       const names = res.tools.map((t) => t.name);
-      if (!names.includes("palace_scout") || !names.includes("palace_evolve")) {
-        throw new Error("Missing evolution meta-tools (palace_scout / palace_evolve)");
+      for (const req of ["palace_scout", "palace_evolve", "palace_remember", "palace_recall", "palace_memory_manage"]) {
+        if (!names.includes(req)) {
+          throw new Error(`Missing required meta-tool: ${req}`);
+        }
       }
       const enterTool = res.tools.find((t) => t.name === "palace_enter");
       if (!enterTool?.description?.includes("Valid rooms:")) {
         throw new Error("palace_enter description missing dynamic room list");
       }
-      return `Connected cleanly; 9 meta-tools exposed (${names.join(", ")})`;
+      return `Connected cleanly; 12 meta-tools exposed (${names.join(", ")})`;
     });
 
     await runCheck("L0 Palace Lobby Floorplan", async () => {
@@ -111,6 +113,25 @@ export async function runPalaceVerify(options: VerifyOptions = {}): Promise<Veri
       const text = JSON.stringify(res);
       if (!text.includes("Journey")) throw new Error("Walk route response invalid");
       return `Listed ${(state.journeys || []).length} Memory Palace journeys`;
+    });
+
+    await runCheck("Shared Memory Vault Stats & Recall Probe", async () => {
+      const statsRes = await client.callTool({
+        name: "palace_memory_manage",
+        arguments: { action: "stats" }
+      });
+      const statsText = JSON.stringify(statsRes);
+      if (statsText.includes("\"isError\":true") || !statsText.includes("memoryDir")) {
+        throw new Error(`Memory stats probe failed: ${statsText.slice(0, 200)}`);
+      }
+      const recallRes = await client.callTool({
+        name: "palace_recall",
+        arguments: { limit: 3, brief_only: true }
+      });
+      if (JSON.stringify(recallRes).includes("\"isError\":true")) {
+        throw new Error("palace_recall probe returned error");
+      }
+      return "Cross-Agent Shared Memory vault reachable via MCP";
     });
 
     const targetSkillId =

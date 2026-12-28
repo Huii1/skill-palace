@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -9,6 +10,15 @@ import {
   generateDefaultJourneys,
   PALACE_ARCHITECTURES
 } from "../core/loci.js";
+import { computeMemoryStrength, searchMemories } from "../core/memory-search.js";
+import {
+  computeMemoryStats,
+  ensureMemoryVaultDirs,
+  loadAllMemories,
+  manageMemoryRecord,
+  saveMemory
+} from "../core/memory-store.js";
+import { importLegacyMemories, syncMemoryRepo } from "../core/memory-sync.js";
 import { evolveFromGitHubRepo, scoutGitHubCapabilities } from "../core/scout.js";
 import { searchPalace } from "../core/search.js";
 import {
@@ -19,7 +29,7 @@ import {
   savePalaceState
 } from "../core/store.js";
 import { computeTokenAudit } from "../core/token-audit.js";
-import type { PalaceArchitectureId, PalaceJourney } from "../core/types.js";
+import type { MemoryKind, MemoryTier, PalaceArchitectureId, PalaceJourney } from "../core/types.js";
 import { listBackups, restoreBackup } from "../sync/backup.js";
 import { runPalaceDoctor } from "../sync/doctor.js";
 import {
@@ -76,7 +86,12 @@ export async function startPalaceUiServer(port = 4789): Promise<{
       }
 
       if (req.method === "GET" && pathname === "/api/state") {
-        const [state, usage] = await Promise.all([loadPalaceState(), loadUsageMemory()]);
+        const [state, usage, rawMemories, sharedMemoryStats] = await Promise.all([
+          loadPalaceState(),
+          loadUsageMemory(),
+          loadAllMemories().catch(() => []),
+          computeMemoryStats().catch(() => null)
+        ]);
         if (!state.journeys || state.journeys.length === 0) {
           state.journeys = generateDefaultJourneys(state.skills, state.mcpServers, []);
         }
@@ -86,6 +101,11 @@ export async function startPalaceUiServer(port = 4789): Promise<{
         const audit = computeTokenAudit(state, detectedClients);
         const memoryHealth = computeMemoryHealth(state, usage);
         const links = buildAssociativeLinks(state);
+        const sharedMemories = rawMemories.map((m) => ({
+          ...m,
+          strength: computeMemoryStrength(m),
+          promoteSuggested: m.tier === "episodic" && m.status === "active" && m.recallCount >= 3
+        }));
 
         sendJson(res, 200, {
           state,
@@ -94,8 +114,129 @@ export async function startPalaceUiServer(port = 4789): Promise<{
           architectures: PALACE_ARCHITECTURES,
           memoryHealth,
           links,
-          usageCounts: usage.itemCounts
+          usageCounts: usage.itemCounts,
+          sharedMemories,
+          sharedMemoryStats
         });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/memories") {
+        const q = url.searchParams.get("q") || "";
+        const tier = (url.searchParams.get("tier") || undefined) as MemoryTier | undefined;
+        const room = url.searchParams.get("room") || undefined;
+        const agent = url.searchParams.get("agent") || undefined;
+        const includeHistory = url.searchParams.get("includeHistory") === "true";
+        const [all, stats, config] = await Promise.all([
+          loadAllMemories(),
+          computeMemoryStats(),
+          loadPalaceConfig()
+        ]);
+        const hits = searchMemories(all, {
+          query: q,
+          tier,
+          room,
+          agent,
+          includeHistory,
+          isolateOtherProjects: false,
+          limit: 50,
+          config
+        });
+        sendJson(res, 200, {
+          stats,
+          memories: hits.map((h) => ({
+            ...h.memory,
+            strength: h.strength,
+            score: h.score,
+            promoteSuggested: h.promoteSuggested
+          }))
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/memories") {
+        const body = await readJsonBody(req);
+        const title = String(body.title || "").trim();
+        const content = String(body.content || "").trim();
+        if (!title || !content) {
+          sendJson(res, 400, { error: "Title and content are required" });
+          return;
+        }
+        const saved = await saveMemory({
+          id: typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined,
+          title,
+          content,
+          tier: typeof body.tier === "string" ? (body.tier as MemoryTier) : undefined,
+          kind: typeof body.kind === "string" ? (body.kind as MemoryKind) : undefined,
+          room: typeof body.room === "string" && body.room.trim() ? body.room.trim() : undefined,
+          cwd: typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : undefined,
+          sourceAgent:
+            typeof body.sourceAgent === "string" && body.sourceAgent.trim()
+              ? body.sourceAgent.trim()
+              : "human-ui",
+          supersedes:
+            typeof body.supersedes === "string" && body.supersedes.trim()
+              ? body.supersedes.trim()
+              : undefined,
+          tags: Array.isArray(body.tags)
+            ? body.tags.map(String)
+            : typeof body.tags === "string"
+              ? body.tags.split(/[,;\s]+/).filter(Boolean)
+              : undefined,
+          importance: typeof body.importance === "number" ? body.importance : undefined
+        });
+        sendJson(res, 200, saved);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/memories/action") {
+        const body = await readJsonBody(req);
+        const resObj = await manageMemoryRecord({
+          action: String(body.action || "") as "promote" | "supersede" | "archive" | "restore" | "link",
+          id: String(body.id || ""),
+          targetTier: typeof body.targetTier === "string" ? (body.targetTier as MemoryTier) : undefined,
+          room: typeof body.room === "string" ? body.room : undefined,
+          linkTo: typeof body.linkTo === "string" ? body.linkTo : undefined,
+          replacementTitle:
+            typeof body.replacementTitle === "string" ? body.replacementTitle : undefined,
+          replacementContent:
+            typeof body.replacementContent === "string" ? body.replacementContent : undefined,
+          sourceAgent: "human-ui"
+        });
+        sendJson(res, 200, resObj);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/memories/import") {
+        const body = await readJsonBody(req);
+        const report = await importLegacyMemories({
+          includeClaude: true,
+          cwd: typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : process.cwd()
+        });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/memories/sync") {
+        const body = await readJsonBody(req);
+        const report = await syncMemoryRepo({
+          remote: typeof body.remote === "string" && body.remote.trim() ? body.remote.trim() : undefined,
+          message: typeof body.message === "string" && body.message.trim() ? body.message.trim() : undefined
+        });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/memories/open-dir") {
+        const dir = await ensureMemoryVaultDirs();
+        if (process.platform === "win32") {
+          spawn("explorer", [dir], { detached: true, stdio: "ignore" }).unref();
+        } else if (process.platform === "darwin") {
+          spawn("open", [dir], { detached: true, stdio: "ignore" }).unref();
+        } else {
+          spawn("xdg-open", [dir], { detached: true, stdio: "ignore" }).unref();
+        }
+        sendJson(res, 200, { opened: dir });
         return;
       }
 

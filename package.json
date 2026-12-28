@@ -1,12 +1,15 @@
 {
   "name": "skill-palace",
-  "version": "1.2.0",
-  "description": "Memory Palace architecture for AI Agents: classify, lazy-load, neural-reflex & self-evolve Skills and MCP servers across 10 AI clients (Antigravity, Claude Code, Codex, Cursor, Trae, Cline, Roo Code, Windsurf, DSH, Gemini CLI) — cutting startup context tokens by up to 95%+.",
+  "version": "2.0.0",
+  "description": "Memory Palace architecture for AI Agents: classify, lazy-load, neural-reflex, self-evolve Skills & MCP servers, AND unify Cross-Agent Shared Memory (Obsidian-compatible Markdown + biological anti-forgetting) across 10 AI clients — cutting startup tokens by up to 95%+.",
   "keywords": [
     "mcp",
     "model-context-protocol",
     "agent-skills",
     "memory-palace",
+    "shared-memory",
+    "cross-agent-memory",
+    "obsidian",
     "progressive-disclosure",
     "token-optimization",
     "claude-code",

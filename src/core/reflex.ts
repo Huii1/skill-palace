@@ -1,6 +1,17 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { promisify } from "node:util";
+import { buildCrossAgentRecallBundle } from "./memory-search.js";
+import { loadAllMemories, resolveProjectIdentity, saveMemory } from "./memory-store.js";
+import { getPalacePaths } from "./paths.js";
 import { searchPalace } from "./search.js";
 import { detectWorkspaceHint, loadPalaceConfig, loadPalaceState, loadUsageMemory } from "./store.js";
-import type { PalaceConfig, PalaceState, SearchHit, UsageMemory } from "./types.js";
+import type { MemoryRecord, PalaceConfig, PalaceState, SearchHit, UsageMemory } from "./types.js";
+
+const execFileAsync = promisify(execFile);
 
 export interface ReflexDecision {
   triggered: boolean;
@@ -11,6 +22,16 @@ export interface ReflexDecision {
   sanitizedPrompt?: string;
 }
 
+interface DedupEntry {
+  lastPromptHash: string;
+  bootstrappedProjects: string[];
+  updatedAt: number;
+}
+
+interface DedupStore {
+  sessions: Record<string, DedupEntry>;
+}
+
 const CHITCHAT_RE =
   /^(好的|好|行|嗯|收到|谢谢|感谢|明白|了解|继续|可以|没问题|ok|okay|yes|no|thanks|thx|hi|hello|你好|在吗|试试|看看|卡住了吗|卡了吗|好了吗|完成了吗|怎么样了|视频呢|看不到|去睡觉了|晚安|早安|不错|可以的|挺好的)[！!？?。.,，\s]*$/i;
 
@@ -18,10 +39,10 @@ const EXPLICIT_SCOUT_RE =
   /(找找?|搜一?搜|查一?查|推荐|有没有).{0,12}(更好的?|好用的?|现成的?|开源)?(插件|skill|mcp|工具|轮子)|(升级|迭代|扩充).{0,6}(宫殿|skill|mcp)|palace_scout/i;
 
 const ACTIONABLE_TECH_RE =
-  /(写|画|做|搭建|生成|开发|接入|集成|配置|调试|排查|分析|计算|选型|转换|爬取|剪辑|渲染|审图|排雷|逆向|测试|部署|自动化|设计|优化|build|create|generate|debug|integrate|automate|analyze|deploy)/i;
+  /(写|画|做|搭建|生成|开发|接入|集成|配置|调试|排查|分析|计算|选型|转换|爬取|剪辑|渲染|审图|排雷|逆向|测试|部署|自动化|设计|优化|重构|修复|升级|改造|实现|编写|迁移|build|create|generate|debug|integrate|automate|analyze|deploy|refactor|fix|implement|migrate)/i;
 
 const DOMAIN_SIGNAL_RE =
-  /(plc|博途|西门子|tia|s7|三菱|fx|codesys|mcgs|触摸屏|scada|上位机|原理图|强电|空开|变频|伺服|电机|modbus|opcua|股票|a股|基金|etf|持仓|排雷|财报|视频|口播|剪辑|字幕|remotion|hyperframes|小程序|微信小程序|skyline|react|next|前端|ui|bigquery|gcp|spark|dbt|dataform|sql|postgres|supabase|逆向|漏洞|src|waf|bindiff|ig5|飞书|钉钉|blender|docker|k8s|kubernetes|playwright|notion|obsidian|jira|slack|figma|linear|stripe|cloudflare|excel|pdf|ppt|cad|eplan)/i;
+  /(plc|博途|西门子|tia|s7|三菱|fx|codesys|mcgs|触摸屏|scada|上位机|原理图|强电|空开|变频|伺服|电机|modbus|opcua|股票|a股|基金|etf|持仓|排雷|财报|视频|口播|剪辑|字幕|remotion|hyperframes|小程序|微信小程序|skyline|react|next|前端|ui|bigquery|gcp|spark|dbt|dataform|sql|postgres|supabase|逆向|漏洞|src|waf|bindiff|ig5|飞书|钉钉|blender|docker|k8s|kubernetes|playwright|notion|obsidian|jira|slack|figma|linear|stripe|cloudflare|excel|pdf|ppt|cad|eplan|typescript|javascript|python|golang|rust|node|git|github|api|mcp|skill)/i;
 
 const SPECIFIC_PLATFORM_CHECKS: Array<{ re: RegExp; matchWords: string[] }> = [
   { re: /飞书|feishu|lark/i, matchWords: ["feishu", "lark", "飞书"] },
@@ -193,9 +214,52 @@ export function evaluateReflex(
   return { triggered: false, mode: "none", topHits: hits.slice(0, 2), message: "", sanitizedPrompt: clean };
 }
 
+async function loadDedupStore(): Promise<DedupStore> {
+  const p = getPalacePaths().reflexDedupJson;
+  if (!existsSync(p)) return { sessions: {} };
+  try {
+    const parsed = JSON.parse(await readFile(p, "utf8")) as DedupStore;
+    if (parsed && parsed.sessions && typeof parsed.sessions === "object") return parsed;
+  } catch {
+    // ignore corrupt dedup cache
+  }
+  return { sessions: {} };
+}
+
+async function saveDedupStore(store: DedupStore): Promise<void> {
+  const entries = Object.entries(store.sessions)
+    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
+    .slice(0, 64);
+  const trimmed: DedupStore = { sessions: Object.fromEntries(entries) };
+  const p = getPalacePaths().reflexDedupJson;
+  await mkdir(dirname(p), { recursive: true });
+  await writeFile(p, JSON.stringify(trimmed), "utf8").catch(() => {});
+}
+
+function resolveSessionKey(client: string, payload: Record<string, unknown>, cwd: string): string {
+  const raw =
+    payload.conversationId ||
+    payload.conversation_id ||
+    payload.sessionId ||
+    payload.session_id ||
+    payload.threadId ||
+    payload.thread_id;
+  if (typeof raw === "string" && raw.trim()) {
+    return `${client}:${raw.trim().slice(0, 64)}`;
+  }
+  return `${client}:cwd:${createHash("sha1").update(cwd).digest("hex").slice(0, 10)}`;
+}
+
+function formatMemoryDigestLine(mem: MemoryRecord, maxChars = 110): string {
+  const flat = mem.content.replace(/\s+/g, " ").trim();
+  const snippet = flat.length > maxChars ? `${flat.slice(0, maxChars - 1)}…` : flat;
+  return `「${mem.title}」(${mem.tier}/${mem.sourceAgent}, id:${mem.id}): ${snippet}`;
+}
+
 /**
  * Runtime entrypoint invoked by Antigravity `PreInvocation` or Claude Code `UserPromptSubmit` hook.
- * Reads stdin JSON, evaluates reflex in <15ms, and writes strict client-specific JSON to stdout.
+ * Reads stdin JSON, deduplicates background-task wakeups, evaluates both Skill/MCP reflex AND
+ * cross-agent shared memory handover/recall in <15ms, and writes client-specific JSON to stdout.
  */
 export async function runReflexHook(client: "antigravity" | "claude", stdinText: string): Promise<string> {
   let payload: Record<string, unknown> = {};
@@ -209,7 +273,7 @@ export async function runReflexHook(client: "antigravity" | "claude", stdinText:
 
   if (client === "antigravity") {
     // Antigravity PreInvocation fires before EVERY model call in a turn.
-    // Strictly gate on invocationNum === 0 so we only fire ONCE when the user submits a message!
+    // Gate on invocationNum === 0 first.
     const invNum = typeof payload.invocationNum === "number" ? payload.invocationNum : 0;
     if (invNum !== 0) {
       return "{}";
@@ -224,17 +288,76 @@ export async function runReflexHook(client: "antigravity" | "claude", stdinText:
   if (!prompt.trim()) return "{}";
 
   const cwd = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
-  const [state, config, usage, hint] = await Promise.all([
+  const sessionKey = resolveSessionKey(client, payload, cwd);
+  const promptHash = createHash("sha1").update(prompt.trim()).digest("hex").slice(0, 16);
+
+  // Deduplicate background-task wakeups where Antigravity resets invocationNum=0 with the SAME old lastUserInput
+  const dedup = await loadDedupStore();
+  const prevSession = dedup.sessions[sessionKey];
+  if (client === "antigravity" && prevSession && prevSession.lastPromptHash === promptHash) {
+    return "{}";
+  }
+
+  const projIdentity = resolveProjectIdentity(cwd);
+  const projKey = projIdentity?.projectKey || "";
+  const isFirstVisitToProjectInSession =
+    Boolean(projKey) && !(prevSession?.bootstrappedProjects || []).includes(projKey);
+
+  const [state, config, usage, hint, memories] = await Promise.all([
     loadPalaceState(),
     loadPalaceConfig(),
     loadUsageMemory(),
-    detectWorkspaceHint(cwd)
+    detectWorkspaceHint(cwd),
+    loadAllMemories().catch(() => [] as MemoryRecord[])
   ]);
 
   const decision = evaluateReflex(prompt, state, config, usage, hint?.defaultRoom);
-  if (!decision.triggered || !decision.message) {
+
+  const cleanPrompt = sanitizePromptForReflex(prompt.trim());
+  const isChitchat = !cleanPrompt || CHITCHAT_RE.test(cleanPrompt);
+
+  let memoryNotice = "";
+  if (memories.length > 0 && (!isChitchat || isFirstVisitToProjectInSession)) {
+    const bundle = buildCrossAgentRecallBundle(memories, {
+      prompt: isChitchat ? "" : cleanPrompt,
+      cwd,
+      room: decision.room || hint?.defaultRoom,
+      includeBootstrapHandover: isFirstVisitToProjectInSession,
+      config
+    });
+
+    const memParts: string[] = [];
+    if (bundle.handover) {
+      memParts.push(`最新交接(${bundle.handover.sourceAgent}): ${formatMemoryDigestLine(bundle.handover, 130)}`);
+    }
+    for (const h of bundle.relevant) {
+      memParts.push(formatMemoryDigestLine(h.memory, 95));
+    }
+
+    if (memParts.length > 0) {
+      memoryNotice =
+        `[SkillPalace 跨端记忆接力] ${memParts.join(" | ")}。` +
+        `如需完整细节可调 \`palace_recall(cwd)\`；完成阶段任务或换工具前请调 \`palace_remember(kind="handover")\` 留下交接单。`;
+    }
+  }
+
+  // Update session dedup state
+  const nextProjects = Array.from(
+    new Set([...(prevSession?.bootstrappedProjects || []), ...(projKey ? [projKey] : [])])
+  ).slice(-8);
+  dedup.sessions[sessionKey] = {
+    lastPromptHash: promptHash,
+    bootstrappedProjects: nextProjects,
+    updatedAt: Date.now()
+  };
+  await saveDedupStore(dedup);
+
+  const combinedParts = [decision.triggered ? decision.message : "", memoryNotice].filter(Boolean);
+  if (combinedParts.length === 0) {
     return "{}";
   }
+
+  const finalMessage = combinedParts.join("\n");
 
   if (client === "antigravity") {
     // Strict protojson PreInvocationHookResult contract
@@ -242,7 +365,7 @@ export async function runReflexHook(client: "antigravity" | "claude", stdinText:
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: decision.message
+            systemMessage: finalMessage
           }
         }
       ],
@@ -254,7 +377,97 @@ export async function runReflexHook(client: "antigravity" | "claude", stdinText:
   return JSON.stringify({
     hookSpecificOutput: {
       hookEventName: "UserPromptSubmit",
-      additionalContext: decision.message
+      additionalContext: finalMessage
     }
   });
+}
+
+/**
+ * Zero-cost Stop / PreCompact hook: captures lightweight episodic work traces
+ * (sanitized intent + recent git dirty files) into the shared memory vault so
+ * switching agents mid-task never starts from a blank slate — without calling any paid LLM API.
+ */
+export async function runStopCaptureHook(
+  client: "antigravity" | "claude",
+  stdinText: string,
+  event: "stop" | "precompact" = "stop"
+): Promise<string> {
+  let payload: Record<string, unknown> = {};
+  try {
+    if (stdinText.trim()) {
+      payload = JSON.parse(stdinText) as Record<string, unknown>;
+    }
+  } catch {
+    return "{}";
+  }
+
+  const config = await loadPalaceConfig();
+  if (config.memoryAutoStopCapture === false) {
+    return "{}";
+  }
+
+  const cwd = typeof payload.cwd === "string" && payload.cwd.trim() ? payload.cwd.trim() : process.cwd();
+  const rawPrompt = String(
+    payload.lastUserInput || payload.prompt || payload.summary || ""
+  ).trim();
+  const cleanPrompt = sanitizePromptForReflex(rawPrompt);
+
+  // Skip trivial chitchat when there are no real repo edits
+  const hasTechSignal =
+    Boolean(cleanPrompt) &&
+    !CHITCHAT_RE.test(cleanPrompt) &&
+    (ACTIONABLE_TECH_RE.test(cleanPrompt) || DOMAIN_SIGNAL_RE.test(cleanPrompt));
+
+  let changedFiles: string[] = [];
+  const proj = resolveProjectIdentity(cwd);
+  if (proj && existsSync(`${proj.projectRoot}/.git`)) {
+    try {
+      const { stdout } = await execFileAsync("git", ["status", "--porcelain"], {
+        cwd: proj.projectRoot,
+        timeout: 800,
+        windowsHide: true
+      });
+      changedFiles = String(stdout || "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 10);
+    } catch {
+      changedFiles = [];
+    }
+  }
+
+  if (!hasTechSignal && changedFiles.length === 0) {
+    return "{}";
+  }
+
+  const hourBucket = new Date().toISOString().slice(0, 13); // YYYY-MM-DDTHH
+  const projKey = proj?.projectKey || "workspace";
+  const projName = proj?.projectName || "Workspace";
+  const fingerprint = `auto-${event}:${projKey}:${hourBucket}`;
+
+  const lines: string[] = [
+    `自动留底来源：\`${client}\` (${event} hook, 0 额外 API 费用)`,
+    `项目：\`${projName}\` (\`${projKey}\`)`
+  ];
+  if (cleanPrompt) {
+    lines.push(`最近任务意图：${cleanPrompt.slice(0, 220)}`);
+  }
+  if (changedFiles.length > 0) {
+    lines.push("", "工作区近期变动文件：", ...changedFiles.map((f) => `- \`${f}\``));
+  }
+
+  await saveMemory({
+    title: `[自动留底] ${projName} (${hourBucket.replace("T", " ")}h)`,
+    content: lines.join("\n"),
+    tier: "episodic",
+    kind: "fact",
+    cwd,
+    sourceAgent: `${client}-hook`,
+    tags: ["auto-capture", event, client],
+    importance: changedFiles.length > 0 ? 3 : 2,
+    originFingerprint: fingerprint
+  }).catch(() => {});
+
+  return "{}";
 }
