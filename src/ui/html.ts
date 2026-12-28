@@ -834,7 +834,6 @@ export function renderPalaceUiHtml(): string {
     let SEARCH_LIT_ROOMS = new Set();
     let ROOM_FILTER = "";
     let DRILL_INDEX = 0;
-    let LAST_DRILL_FEEDBACK = null;
     let MEM_FILTER_TIER = "all";
     let MEM_FILTER_AGENT = "all";
     let MEM_FILTER_QUERY = "";

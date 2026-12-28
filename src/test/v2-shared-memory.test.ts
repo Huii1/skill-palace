@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { Script } from "node:vm";
 import { computeMemoryStrength, searchMemories } from "../core/memory-search.js";
 import {
   computeMemoryStats,
@@ -349,6 +350,9 @@ test("v2.0 Legacy memory import, Git sync & Web UI /api/memories endpoints", asy
       const html = await htmlRes.text();
       assert.ok(html.includes("renderMemoryTab"));
       assert.ok(html.includes("跨 Agent 共享记忆中枢"));
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      assert.ok(scriptMatch, "Web UI must contain inline script");
+      new Script(scriptMatch[1]); // Fails immediately on any JS syntax/duplicate-let error!
     } finally {
       await srv.close();
     }
