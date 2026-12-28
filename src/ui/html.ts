@@ -384,11 +384,98 @@ export function renderPalaceUiHtml(): string {
 
     .tabs-bar {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(7, 1fr);
       border-bottom: 1px solid var(--line-strong);
       background: var(--surface-alt);
       flex-shrink: 0;
     }
+    .stage-switch {
+      display: inline-flex;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-alt);
+      overflow: hidden;
+    }
+    .stage-btn {
+      border: none;
+      background: transparent;
+      color: var(--ink-muted);
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .stage-btn.active {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    #graphStage {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+    #graphStage.active { display: flex; }
+    .graph-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 11.5px;
+      padding: 6px 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--line);
+    }
+    .graph-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .g-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      margin-right: 3px;
+      vertical-align: middle;
+    }
+    canvas#graphCanvas {
+      width: 100%;
+      height: 495px;
+      display: block;
+      background: radial-gradient(circle at 50% 45%, var(--surface) 0%, var(--surface-alt) 100%);
+      border: 1px solid var(--line);
+      cursor: grab;
+    }
+    canvas#graphCanvas:active { cursor: grabbing; }
+    .shield-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .shield-stat {
+      border: 1px solid var(--line);
+      background: var(--surface-alt);
+      padding: 8px 10px;
+    }
+    .shield-stat .s-label { font-size: 11px; color: var(--ink-muted); }
+    .shield-stat .s-val { font-family: var(--font-display); font-size: 18px; font-weight: 700; margin-top: 2px; }
+    .sev-badge {
+      display: inline-block;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border: 1px solid currentColor;
+      text-transform: uppercase;
+      margin-right: 4px;
+    }
+    .sev-critical, .sev-high { color: #b91c1c; background: rgba(185, 28, 28, 0.08); }
+    .sev-medium { color: #b45309; background: rgba(180, 83, 9, 0.08); }
+    .sev-low { color: var(--ink-muted); background: var(--surface-alt); }
+    .upd-dirty { color: #7e22ce; border-color: #7e22ce; background: rgba(126, 34, 206, 0.08); }
+    .upd-avail { color: #b45309; border-color: #b45309; background: rgba(180, 83, 9, 0.08); }
+    .upd-ok { color: #15803d; border-color: #15803d; background: rgba(21, 128, 61, 0.08); }
     .tab-btn {
       border: none;
       border-right: 1px solid var(--line);
@@ -768,12 +855,38 @@ export function renderPalaceUiHtml(): string {
     <!-- Left Sticky SVG Architectural Floorplan -->
     <section class="floorplan-pane">
       <div class="pane-bar">
-        <h2 class="pane-heading" id="floorHeading">宫殿平面图（点击房间推门 · 拖卡片到此即刻搬家）</h2>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div class="stage-switch" role="tablist" aria-label="主舞台视图切换">
+            <button class="stage-btn active" id="btnStageFloor" onclick="setStageMode('floorplan')">🏛️ 建筑平面图</button>
+            <button class="stage-btn" id="btnStageGraph" onclick="setStageMode('graph')">🌌 知识星图</button>
+          </div>
+          <h2 class="pane-heading" id="floorHeading">宫殿平面图（点击房间推门 · 拖卡片到此即刻搬家）</h2>
+        </div>
         <div class="route-pills" id="routePills"></div>
       </div>
 
       <div class="svg-frame">
         <svg id="palaceSvg" viewBox="0 0 1020 540" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="graphStage">
+          <div class="graph-toolbar">
+            <div class="graph-legend">
+              <span><i class="g-dot" style="background:#b45309"></i>房间</span>
+              <span><i class="g-dot" style="background:#0f766e"></i>Skill</span>
+              <span><i class="g-dot" style="background:#2563eb"></i>MCP</span>
+              <span><i class="g-dot" style="background:#9333ea"></i>记忆</span>
+              <span><i class="g-dot" style="background:#dc2626"></i>连招</span>
+              <span id="graphStatsText" style="color:var(--ink-muted);margin-left:4px;">加载中...</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="graphRoomFilter" class="input" style="padding:2px 6px;font-size:11.5px;width:auto;" onchange="loadKnowledgeGraph(true)">
+                <option value="all">全部房间星图</option>
+              </select>
+              <button class="mini-btn" onclick="resetGraphView()">重置视角</button>
+              <button class="mini-btn" onclick="loadKnowledgeGraph(true)">刷新</button>
+            </div>
+          </div>
+          <canvas id="graphCanvas" width="1000" height="495"></canvas>
+        </div>
       </div>
 
       <div class="floor-footer">
@@ -797,12 +910,13 @@ export function renderPalaceUiHtml(): string {
     <!-- Right Independently Scrollable Drawer -->
     <aside class="drawer-pane">
       <nav class="tabs-bar">
-        <button class="tab-btn active" data-tab="room" onclick="switchTab('room')">🏛️ 房间</button>
-        <button class="tab-btn" data-tab="memory" onclick="switchTab('memory')">🧠 记忆</button>
-        <button class="tab-btn" data-tab="journeys" onclick="switchTab('journeys')">🧭 路线</button>
-        <button class="tab-btn" data-tab="review" onclick="switchTab('review')">🎯 复习</button>
-        <button class="tab-btn" data-tab="locate" onclick="switchTab('locate')">🔍 定位</button>
-        <button class="tab-btn" data-tab="scout" onclick="switchTab('scout')">🧬 进化</button>
+        <button class="tab-btn active" data-tab="room" onclick="switchTab('room')" style="padding:9px 2px;font-size:11.5px;">🏛️ 房间</button>
+        <button class="tab-btn" data-tab="memory" onclick="switchTab('memory')" style="padding:9px 2px;font-size:11.5px;">🧠 记忆</button>
+        <button class="tab-btn" data-tab="journeys" onclick="switchTab('journeys')" style="padding:9px 2px;font-size:11.5px;">🧭 路线</button>
+        <button class="tab-btn" data-tab="review" onclick="switchTab('review')" style="padding:9px 2px;font-size:11.5px;">🎯 复习</button>
+        <button class="tab-btn" data-tab="locate" onclick="switchTab('locate')" style="padding:9px 2px;font-size:11.5px;">🔍 定位</button>
+        <button class="tab-btn" data-tab="scout" onclick="switchTab('scout')" style="padding:9px 2px;font-size:11.5px;">🧬 进化</button>
+        <button class="tab-btn" data-tab="shield" onclick="switchTab('shield')" style="padding:9px 2px;font-size:11.5px;">🛡️ 守护</button>
       </nav>
       <div class="drawer-scroll" id="drawerScroll"></div>
     </aside>
@@ -1203,6 +1317,7 @@ export function renderPalaceUiHtml(): string {
       else if (ACTIVE_TAB === "journeys") renderJourneysTab(box);
       else if (ACTIVE_TAB === "review") renderReviewTab(box);
       else if (ACTIVE_TAB === "scout") renderScoutTab(box);
+      else if (ACTIVE_TAB === "shield") renderShieldTab(box);
       else renderLocateTab(box);
     }
 
@@ -2171,6 +2286,566 @@ export function renderPalaceUiHtml(): string {
         await loadData(true);
       } catch (err) {
         showToast("回滚失败：" + err.message);
+      }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // v3.0 Citadel: Interactive Force-Directed Knowledge Graph + Security/Updater Shield
+    // ═══════════════════════════════════════════════════════════════════════════
+    let STAGE_MODE = "floorplan";
+    let GRAPH_DATA = null;
+    let GRAPH_SIM_NODES = [];
+    let GRAPH_RAF = null;
+    let GRAPH_CAM = { x: 0, y: 0, scale: 1 };
+    let GRAPH_HOVER_ID = null;
+    let GRAPH_DRAG_NODE = null;
+    let GRAPH_PAN_START = null;
+    let GRAPH_EVENTS_BOUND = false;
+
+    let SHIELD_AUDIT = null;
+    let SHIELD_UPDATES = null;
+    let SHIELD_TELEMETRY = null;
+    let SHIELD_LOADING = false;
+
+    function setStageMode(mode) {
+      STAGE_MODE = mode === "graph" ? "graph" : "floorplan";
+      document.getElementById("btnStageFloor").classList.toggle("active", STAGE_MODE === "floorplan");
+      document.getElementById("btnStageGraph").classList.toggle("active", STAGE_MODE === "graph");
+      document.getElementById("palaceSvg").style.display = STAGE_MODE === "floorplan" ? "block" : "none";
+      document.getElementById("graphStage").classList.toggle("active", STAGE_MODE === "graph");
+      document.getElementById("routePills").style.display = STAGE_MODE === "floorplan" ? "flex" : "none";
+      document.getElementById("floorHeading").textContent =
+        STAGE_MODE === "graph"
+          ? "全景记忆宫殿知识星图（滚轮缩放 · 拖拽节点 · 点击定位详情）"
+          : "宫殿平面图（点击房间推门 · 拖卡片到此即刻搬家）";
+
+      if (STAGE_MODE === "graph") {
+        populateGraphRoomFilter();
+        void loadKnowledgeGraph(false);
+      } else if (GRAPH_RAF) {
+        cancelAnimationFrame(GRAPH_RAF);
+        GRAPH_RAF = null;
+      }
+    }
+
+    function populateGraphRoomFilter() {
+      const sel = document.getElementById("graphRoomFilter");
+      if (!sel || !DATA || sel.options.length > 1) return;
+      for (const r of DATA.state.rooms || []) {
+        const opt = document.createElement("option");
+        opt.value = r.id;
+        opt.textContent = r.icon + " " + (r.nameZh || r.name);
+        sel.appendChild(opt);
+      }
+    }
+
+    function resetGraphView() {
+      GRAPH_CAM = { x: 0, y: 0, scale: 1 };
+      drawKnowledgeGraph();
+    }
+
+    async function loadKnowledgeGraph(forceReload) {
+      const sel = document.getElementById("graphRoomFilter");
+      const room = sel ? sel.value : "all";
+      const statsEl = document.getElementById("graphStatsText");
+      if (statsEl) statsEl.textContent = "加载知识星图中...";
+      try {
+        GRAPH_DATA = await api("/api/graph?room=" + encodeURIComponent(room));
+        initGraphSimulation(GRAPH_DATA);
+        if (statsEl) {
+          const st = GRAPH_DATA.stats;
+          statsEl.textContent =
+            st.totalNodes + " 节点 · " + st.totalEdges + " 关联（WikiLink " + st.wikilinkEdges + " / Supersede " + st.supersedeEdges + "）";
+        }
+      } catch (err) {
+        if (statsEl) statsEl.textContent = "星图加载失败: " + err.message;
+      }
+    }
+
+    function initGraphSimulation(graph) {
+      const canvas = document.getElementById("graphCanvas");
+      if (!canvas) return;
+      const w = canvas.width;
+      const h = canvas.height;
+      const cx = w / 2;
+      const cy = h / 2;
+
+      const rooms = graph.nodes.filter((n) => n.type === "room");
+      const roomPos = {};
+      rooms.forEach((r, idx) => {
+        const ang = (idx / Math.max(1, rooms.length)) * Math.PI * 2;
+        const rad = rooms.length <= 1 ? 0 : 165;
+        roomPos[r.rawId] = { x: cx + Math.cos(ang) * rad, y: cy + Math.sin(ang) * rad };
+      });
+
+      GRAPH_SIM_NODES = graph.nodes.map((n, idx) => {
+        const anchor = n.room && roomPos[n.room] ? roomPos[n.room] : { x: cx, y: cy };
+        const jitterR = n.type === "room" ? 0 : 40 + (idx % 7) * 14;
+        const jitterA = (idx * 2.39996) % (Math.PI * 2);
+        return {
+          ...n,
+          x: anchor.x + Math.cos(jitterA) * jitterR,
+          y: anchor.y + Math.sin(jitterA) * jitterR,
+          vx: 0,
+          vy: 0,
+          radius: n.type === "room" ? 14 : n.type === "memory" ? 9 : n.type === "combo" ? 8 : 6.5
+        };
+      });
+
+      const byId = new Map(GRAPH_SIM_NODES.map((n) => [n.id, n]));
+      // Run 90 warm-up ticks synchronously so the graph opens already beautifully laid out!
+      for (let step = 0; step < 90; step++) {
+        tickGraphPhysics(GRAPH_SIM_NODES, graph.edges, byId, cx, cy, 0.85);
+      }
+
+      bindGraphCanvasEvents(canvas);
+      if (GRAPH_RAF) cancelAnimationFrame(GRAPH_RAF);
+      let frames = 0;
+      function loop() {
+        if (STAGE_MODE !== "graph") return;
+        if (frames < 120 || GRAPH_DRAG_NODE) {
+          tickGraphPhysics(GRAPH_SIM_NODES, graph.edges, byId, cx, cy, 0.65);
+          frames++;
+        }
+        drawKnowledgeGraph();
+        if (frames < 120 || GRAPH_DRAG_NODE) {
+          GRAPH_RAF = requestAnimationFrame(loop);
+        } else {
+          GRAPH_RAF = null;
+        }
+      }
+      GRAPH_RAF = requestAnimationFrame(loop);
+    }
+
+    function tickGraphPhysics(nodes, edges, byId, cx, cy, damping) {
+      const len = nodes.length;
+      for (let i = 0; i < len; i++) {
+        const a = nodes[i];
+        // Gentle pull to center
+        a.vx += (cx - a.x) * 0.0018;
+        a.vy += (cy - a.y) * 0.0018;
+        for (let j = i + 1; j < len; j++) {
+          const b = nodes[j];
+          let dx = a.x - b.x;
+          let dy = a.y - b.y;
+          let d2 = dx * dx + dy * dy;
+          if (d2 < 1) { dx = 0.5; dy = 0.5; d2 = 1; }
+          if (d2 > 32000) continue;
+          const force = (a.type === "room" && b.type === "room" ? 2600 : 780) / d2;
+          const d = Math.sqrt(d2);
+          const fx = (dx / d) * force;
+          const fy = (dy / d) * force;
+          a.vx += fx; a.vy += fy;
+          b.vx -= fx; b.vy -= fy;
+        }
+      }
+      for (const e of edges) {
+        const s = byId.get(e.source);
+        const t = byId.get(e.target);
+        if (!s || !t) continue;
+        const dx = t.x - s.x;
+        const dy = t.y - s.y;
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        const ideal = e.type === "belongs" ? 68 : e.type === "supersedes" ? 75 : 95;
+        const k = e.type === "belongs" ? 0.032 : 0.02;
+        const f = (d - ideal) * k;
+        const fx = (dx / d) * f;
+        const fy = (dy / d) * f;
+        s.vx += fx; s.vy += fy;
+        t.vx -= fx; t.vy -= fy;
+      }
+      for (const n of nodes) {
+        if (GRAPH_DRAG_NODE && GRAPH_DRAG_NODE.id === n.id) {
+          n.vx = 0; n.vy = 0; continue;
+        }
+        n.vx *= damping;
+        n.vy *= damping;
+        n.x += Math.max(-14, Math.min(14, n.vx));
+        n.y += Math.max(-14, Math.min(14, n.vy));
+      }
+    }
+
+    function graphColor(type) {
+      if (type === "room") return "#b45309";
+      if (type === "skill") return "#0f766e";
+      if (type === "mcp") return "#2563eb";
+      if (type === "memory") return "#9333ea";
+      return "#dc2626";
+    }
+
+    function drawKnowledgeGraph() {
+      const canvas = document.getElementById("graphCanvas");
+      if (!canvas || !GRAPH_DATA) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      ctx.save();
+      ctx.translate(w / 2 + GRAPH_CAM.x, h / 2 + GRAPH_CAM.y);
+      ctx.scale(GRAPH_CAM.scale, GRAPH_CAM.scale);
+      ctx.translate(-w / 2, -h / 2);
+
+      const byId = new Map(GRAPH_SIM_NODES.map((n) => [n.id, n]));
+      const hoverNeighbors = new Set();
+      if (GRAPH_HOVER_ID) {
+        hoverNeighbors.add(GRAPH_HOVER_ID);
+        for (const e of GRAPH_DATA.edges) {
+          if (e.source === GRAPH_HOVER_ID) hoverNeighbors.add(e.target);
+          if (e.target === GRAPH_HOVER_ID) hoverNeighbors.add(e.source);
+        }
+      }
+
+      // Draw edges
+      for (const e of GRAPH_DATA.edges) {
+        const s = byId.get(e.source);
+        const t = byId.get(e.target);
+        if (!s || !t) continue;
+        const lit = !GRAPH_HOVER_ID || (hoverNeighbors.has(s.id) && hoverNeighbors.has(t.id));
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(t.x, t.y);
+        if (e.type === "supersedes") {
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = lit ? "rgba(220,38,38,0.85)" : "rgba(220,38,38,0.12)";
+          ctx.lineWidth = 2;
+        } else if (e.type === "wikilink") {
+          ctx.strokeStyle = lit ? "rgba(147,51,234,0.75)" : "rgba(147,51,234,0.12)";
+          ctx.lineWidth = 1.8;
+        } else if (e.type === "tunnel") {
+          ctx.strokeStyle = lit ? "rgba(15,118,110,0.7)" : "rgba(15,118,110,0.12)";
+          ctx.lineWidth = 1.6;
+        } else {
+          ctx.strokeStyle = lit ? "rgba(120,113,108,0.38)" : "rgba(120,113,108,0.07)";
+          ctx.lineWidth = 1;
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Draw nodes
+      for (const n of GRAPH_SIM_NODES) {
+        const lit = !GRAPH_HOVER_ID || hoverNeighbors.has(n.id);
+        ctx.save();
+        ctx.globalAlpha = lit ? 1 : 0.18;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
+        ctx.fillStyle = graphColor(n.type);
+        ctx.fill();
+        ctx.lineWidth = n.id === GRAPH_HOVER_ID ? 3 : n.pinned ? 2 : 1;
+        ctx.strokeStyle = n.id === GRAPH_HOVER_ID ? "#f59e0b" : "#ffffff";
+        ctx.stroke();
+
+        const showLabel = n.type === "room" || n.type === "memory" || n.id === GRAPH_HOVER_ID || (GRAPH_HOVER_ID && hoverNeighbors.has(n.id)) || GRAPH_CAM.scale >= 1.35;
+        if (showLabel) {
+          ctx.font = (n.type === "room" ? "bold 12px " : "11px ") + "sans-serif";
+          ctx.fillStyle = "#1f2937";
+          const txt = n.label.length > 20 ? n.label.slice(0, 18) + "…" : n.label;
+          ctx.fillText(txt, n.x + n.radius + 4, n.y + 4);
+        }
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    function canvasToWorld(canvas, clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const sx = ((clientX - rect.left) / rect.width) * canvas.width;
+      const sy = ((clientY - rect.top) / rect.height) * canvas.height;
+      const wx = (sx - canvas.width / 2 - GRAPH_CAM.x) / GRAPH_CAM.scale + canvas.width / 2;
+      const wy = (sy - canvas.height / 2 - GRAPH_CAM.y) / GRAPH_CAM.scale + canvas.height / 2;
+      return { x: wx, y: wy, sx, sy };
+    }
+
+    function hitTestGraphNode(wx, wy) {
+      for (let i = GRAPH_SIM_NODES.length - 1; i >= 0; i--) {
+        const n = GRAPH_SIM_NODES[i];
+        const dx = n.x - wx;
+        const dy = n.y - wy;
+        const r = n.radius + 5;
+        if (dx * dx + dy * dy <= r * r) return n;
+      }
+      return null;
+    }
+
+    function bindGraphCanvasEvents(canvas) {
+      if (GRAPH_EVENTS_BOUND) return;
+      GRAPH_EVENTS_BOUND = true;
+      let downPos = null;
+
+      canvas.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        GRAPH_CAM.scale = Math.max(0.35, Math.min(3.5, GRAPH_CAM.scale * factor));
+        drawKnowledgeGraph();
+      }, { passive: false });
+
+      canvas.addEventListener("mousedown", (e) => {
+        const pt = canvasToWorld(canvas, e.clientX, e.clientY);
+        downPos = { x: e.clientX, y: e.clientY };
+        const hit = hitTestGraphNode(pt.x, pt.y);
+        if (hit) {
+          GRAPH_DRAG_NODE = hit;
+        } else {
+          GRAPH_PAN_START = { x: e.clientX - GRAPH_CAM.x, y: e.clientY - GRAPH_CAM.y };
+        }
+      });
+
+      window.addEventListener("mousemove", (e) => {
+        if (STAGE_MODE !== "graph") return;
+        const pt = canvasToWorld(canvas, e.clientX, e.clientY);
+        if (GRAPH_DRAG_NODE) {
+          GRAPH_DRAG_NODE.x = pt.x;
+          GRAPH_DRAG_NODE.y = pt.y;
+          drawKnowledgeGraph();
+          return;
+        }
+        if (GRAPH_PAN_START) {
+          GRAPH_CAM.x = e.clientX - GRAPH_PAN_START.x;
+          GRAPH_CAM.y = e.clientY - GRAPH_PAN_START.y;
+          drawKnowledgeGraph();
+          return;
+        }
+        const hit = hitTestGraphNode(pt.x, pt.y);
+        const nextHover = hit ? hit.id : null;
+        if (nextHover !== GRAPH_HOVER_ID) {
+          GRAPH_HOVER_ID = nextHover;
+          canvas.style.cursor = hit ? "pointer" : "grab";
+          drawKnowledgeGraph();
+        }
+      });
+
+      window.addEventListener("mouseup", (e) => {
+        if (STAGE_MODE !== "graph") return;
+        const moved = downPos ? Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) : 99;
+        const clickedNode = moved < 6 ? GRAPH_DRAG_NODE : null;
+        GRAPH_DRAG_NODE = null;
+        GRAPH_PAN_START = null;
+        downPos = null;
+        if (clickedNode) {
+          if (clickedNode.type === "room") {
+            ACTIVE_ROOM = clickedNode.rawId;
+            switchTab("room");
+          } else if (clickedNode.type === "memory") {
+            switchTab("memory");
+            showToast("🧠 聚焦记忆：" + clickedNode.label);
+          } else if (clickedNode.type === "skill") {
+            openSkillDetail(clickedNode.rawId);
+          } else if (clickedNode.room) {
+            ACTIVE_ROOM = clickedNode.room;
+            switchTab("room");
+            showToast("🔍 已定位至房间 " + clickedNode.room + "：" + clickedNode.label);
+          }
+        }
+      });
+    }
+
+    async function renderShieldTab(box) {
+      if (!SHIELD_TELEMETRY && !SHIELD_LOADING) {
+        SHIELD_LOADING = true;
+        box.innerHTML = '<div class="card"><div class="card-title">🛡️ 正在加载 Citadel 安全盾与遥测数据...</div></div>';
+        try {
+          const [auditRes, teleRes] = await Promise.all([
+            api("/api/audit"),
+            api("/api/telemetry")
+          ]);
+          SHIELD_AUDIT = auditRes;
+          SHIELD_TELEMETRY = teleRes;
+        } catch (err) {
+          box.innerHTML = '<div class="card">加载失败：' + esc(err.message) + "</div>";
+          SHIELD_LOADING = false;
+          return;
+        }
+        SHIELD_LOADING = false;
+      }
+
+      const a = SHIELD_AUDIT;
+      const t = SHIELD_TELEMETRY?.telemetry;
+      const recs = SHIELD_TELEMETRY?.recommendations || [];
+      const u = SHIELD_UPDATES;
+
+      const avgMs = t && t.totalCalls > 0 ? Math.round(t.totalDurationMs / t.totalCalls) : 0;
+      const okRate = t && t.totalCalls > 0 ? Math.round((t.totalSuccess / t.totalCalls) * 100) : 100;
+
+      let html = "";
+
+      // 1. Telemetry & Auto-HotPocket Card
+      html +=
+        '<div class="card">' +
+          '<div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<span>📊 实时遥测 & Auto-HotPocket</span>' +
+            '<button class="mini-btn" onclick="refreshShieldAll()">刷新</button>' +
+          "</div>" +
+          '<div class="shield-grid">' +
+            '<div class="shield-stat"><div class="s-label">累计省额</div><div class="s-val" style="color:var(--highlight)">~' + ((t?.cumulativeTokensSaved || 0).toLocaleString()) + '</div></div>' +
+            '<div class="shield-stat"><div class="s-label">网关调用 / 成功</div><div class="s-val">' + (t?.totalCalls || 0) + ' / ' + okRate + '%</div></div>' +
+            '<div class="shield-stat"><div class="s-label">平均延迟</div><div class="s-val">' + avgMs + 'ms</div></div>' +
+          "</div>";
+
+      if (recs.length > 0) {
+        html += '<div style="font-size:12px;font-weight:700;margin-bottom:6px;">🔥 智能升降级建议（' + recs.length + '）</div>';
+        for (const r of recs.slice(0, 6)) {
+          const isPromote = r.action === "promote";
+          html +=
+            '<div class="cap-row">' +
+              '<div class="cap-top">' +
+                '<div><strong>' + esc(r.id) + '</strong> <span class="tag">' + esc(r.itemType) + '</span></div>' +
+                '<button class="mini-btn" onclick="applyHotPocketRec(\\'' + esc(r.itemType) + '\\',\\'' + esc(r.id) + '\\',' + isPromote + ')">' + (isPromote ? "🔥 热装" : "📦 归档") + "</button>" +
+              "</div>" +
+              '<div class="cap-desc">' + esc(r.reason) + "</div>" +
+            "</div>";
+        }
+      } else {
+        html += '<div class="cap-desc">当前随身热装（Hot Pocket）配比健康均衡，暂无需要调整的冗余项。</div>';
+      }
+      html += "</div>";
+
+      // 2. Citadel Security Shield Card
+      html +=
+        '<div class="card">' +
+          '<div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">' +
+            '<span>🛡️ 双轨安全盾（防投毒 / BiDi / Rug-Pull 锁）</span>' +
+            '<div style="display:flex;gap:5px;">' +
+              '<button class="mini-btn" onclick="runUiSecurityAudit(false)">重新扫描</button>' +
+              '<button class="mini-btn" onclick="runUiSecurityAudit(true)">📌 锁定工具指纹</button>' +
+            "</div>" +
+          "</div>";
+      if (a) {
+        html +=
+          '<div class="shield-grid">' +
+            '<div class="shield-stat"><div class="s-label">安全评分</div><div class="s-val" style="color:' + (a.safe ? "#15803d" : "#b91c1c") + '">' + (a.safe ? "SAFE" : "RISK " + a.riskScore) + '</div></div>' +
+            '<div class="shield-stat"><div class="s-label">已扫描资产</div><div class="s-val">' + a.summary.skillsScanned + 'S / ' + a.summary.mcpsScanned + 'M</div></div>' +
+            '<div class="shield-stat"><div class="s-label">SHA-256 指纹锁</div><div class="s-val">' + a.summary.toolsPinned + '</div></div>' +
+          "</div>";
+        if (a.findings.length === 0) {
+          html += '<div class="cap-desc" style="color:#15803d;">✅ 全部 Skill 与 MCP 工具定义干净无高危投毒、无隐写混淆、无 Rug-Pull 漂移。</div>';
+        } else {
+          for (const f of a.findings.slice(0, 10)) {
+            html +=
+              '<div class="cap-row">' +
+                '<div><span class="sev-badge sev-' + esc(f.severity) + '">' + esc(f.severity) + '</span><strong>' + esc(f.targetId) + '</strong> <span class="tag">' + esc(f.category) + '</span></div>' +
+                '<div class="cap-desc">' + esc(f.message) + "</div>" +
+              "</div>";
+          }
+          if (a.findings.length > 10) {
+            html += '<div class="cap-desc">另有 ' + (a.findings.length - 10) + ' 条提示，可在终端运行 <code>palace audit --json</code> 查看明细。</div>';
+          }
+        }
+      }
+      html += "</div>";
+
+      // 3. Ecosystem Updater Card
+      html +=
+        '<div class="card">' +
+          '<div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">' +
+            '<span>🔄 全生态防破坏更新中心</span>' +
+            '<div style="display:flex;gap:5px;">' +
+              '<button class="mini-btn" onclick="checkUiUpdates()">🔍 检查上游更新</button>' +
+              (u && u.summary.updateAvailable > 0
+                ? '<button class="mini-btn" style="background:var(--accent);color:var(--accent-ink);" onclick="applyUiUpdates()">⚡ 一键安全升级 (' + u.summary.updateAvailable + ')</button>'
+                : "") +
+            "</div>" +
+          "</div>";
+      if (!u) {
+        html += '<div class="cap-desc">点击「🔍 检查上游更新」将自动扫描 skills.sh 锁文件（跳 LFS 稀疏极速拉取）、本地 Git MCP（自动保护未提交本地魔改）与 NPM MCP 包。</div>';
+      } else {
+        html +=
+          '<div class="cap-desc" style="margin-bottom:8px;">已检查 ' + u.summary.totalChecked + ' 项：最新 ' + u.summary.upToDate + ' · 可升级 ' + u.summary.updateAvailable + ' · 已更新 ' + u.summary.updated + ' · 魔改保护 ' + u.summary.protectedDirty + ' · 异常 ' + u.summary.errors + '</div>';
+        const showList = u.items.filter((i) => i.status !== "up-to-date").slice(0, 12);
+        if (showList.length === 0) {
+          html += '<div class="cap-desc" style="color:#15803d;">✅ 全生态资产已是最新！</div>';
+        } else {
+          for (const it of showList) {
+            const cls = it.status === "protected-dirty" ? "upd-dirty" : it.status === "update-available" ? "upd-avail" : "upd-ok";
+            html +=
+              '<div class="cap-row">' +
+                '<div><span class="sev-badge ' + cls + '">' + esc(it.status) + '</span><strong>' + esc(it.name) + '</strong> <span class="tag">' + esc(it.kind) + '</span></div>' +
+                '<div class="cap-desc">' + esc(it.message) + "</div>" +
+              "</div>";
+          }
+        }
+      }
+      html += "</div>";
+
+      // 4. Doctor Self-Heal Card
+      html +=
+        '<div class="card">' +
+          '<div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<span>🩺 自愈医生（Doctor --fix）</span>' +
+            '<button class="mini-btn" onclick="runUiDoctorFix()">🛠️ 带快照一键自愈</button>' +
+          "</div>" +
+          '<div class="cap-desc">自动备份后清理重复规则块、对齐冷库索引、软禁用失效幽灵 MCP 路径并补齐记忆目录，绝不破坏你的本地配置文件。</div>' +
+        "</div>";
+
+      box.innerHTML = html;
+    }
+
+    async function refreshShieldAll() {
+      SHIELD_AUDIT = null;
+      SHIELD_TELEMETRY = null;
+      renderRightDrawer();
+    }
+
+    async function runUiSecurityAudit(pin) {
+      showToast(pin ? "正在扫描并更新 SHA-256 工具指纹锁..." : "正在运行双轨安全盾全量扫描...");
+      try {
+        SHIELD_AUDIT = await api(pin ? "/api/audit/pin" : "/api/audit", pin ? { method: "POST", body: "{}" } : undefined);
+        showToast(pin ? "✅ 工具指纹锁已更新（" + SHIELD_AUDIT.summary.toolsPinned + " 项）" : "✅ 安全扫描完成");
+        renderRightDrawer();
+      } catch (err) {
+        showToast("安全扫描失败：" + err.message);
+      }
+    }
+
+    async function checkUiUpdates() {
+      showToast("正在检查 skills.sh / Git MCP / NPM 上游更新...");
+      try {
+        SHIELD_UPDATES = await api("/api/updates");
+        showToast("✅ 更新检测完成：发现 " + SHIELD_UPDATES.summary.updateAvailable + " 项可升级，" + SHIELD_UPDATES.summary.protectedDirty + " 项本地魔改已保护");
+        renderRightDrawer();
+      } catch (err) {
+        showToast("更新检测失败：" + err.message);
+      }
+    }
+
+    async function applyUiUpdates() {
+      if (!confirm("确认一键升级全部可更新项？系统会先自动创建回滚快照，并自动跳过所有本地魔改（Dirty）仓库。")) return;
+      showToast("正在安全拉取并原地同步更新...");
+      try {
+        SHIELD_UPDATES = await api("/api/updates/apply", { method: "POST", body: JSON.stringify({}) });
+        showToast("✅ 升级完成：已更新 " + SHIELD_UPDATES.summary.updated + " 项（快照：" + (SHIELD_UPDATES.backupId || "OK") + "）");
+        await loadData(true);
+        renderRightDrawer();
+      } catch (err) {
+        showToast("升级失败：" + err.message);
+      }
+    }
+
+    async function applyHotPocketRec(itemType, id, pin) {
+      try {
+        await api("/api/pin", { method: "POST", body: JSON.stringify({ itemType, id, pin }) });
+        showToast((pin ? "🔥 已热装 " : "📦 已归档冷库 ") + id);
+        SHIELD_TELEMETRY = await api("/api/telemetry");
+        await loadData(true);
+        renderRightDrawer();
+      } catch (err) {
+        showToast("操作失败：" + err.message);
+      }
+    }
+
+    async function runUiDoctorFix() {
+      if (!confirm("确认运行带快照的一键安全自愈？")) return;
+      showToast("正在创建快照并执行自愈...");
+      try {
+        const res = await api("/api/doctor/fix", { method: "POST", body: JSON.stringify({ dryRun: false }) });
+        showToast("✅ 自愈完成：执行 " + res.actions.length + " 项修复（快照：" + (res.backupId || "无改动") + "）");
+        await loadData(true);
+        renderRightDrawer();
+      } catch (err) {
+        showToast("自愈失败：" + err.message);
       }
     }
 

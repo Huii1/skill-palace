@@ -19,8 +19,10 @@ export function createDefaultConfig(): PalaceConfig {
     autoIngest: true,
     autoArchiveNewSkills: true,
     idleTimeoutMs: 10 * 60 * 1000,
+    callTimeoutMs: 60_000,
     preserveHeadlessMcpCompat: false,
     memoryAutoStopCapture: true,
+    securityStrictMode: false,
     customSynonyms: {},
     customRooms: [],
     watchDebounceMs: 3000
@@ -66,9 +68,21 @@ export async function ensurePalaceDirs(): Promise<void> {
 
 export async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
   await writeFile(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-  await rename(tmpPath, filePath);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await rename(tmpPath, filePath);
+      return;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 3) {
+        await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 export async function loadPalaceConfig(): Promise<PalaceConfig> {

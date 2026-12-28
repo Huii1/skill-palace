@@ -7,6 +7,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema
 } from "@modelcontextprotocol/sdk/types.js";
+import { queryMemoryNeighborhood } from "../core/knowledge-graph.js";
 import {
   computeMemoryStrength,
   searchMemories
@@ -22,6 +23,11 @@ import {
 import { searchPalace } from "../core/search.js";
 import { evolveFromGitHubRepo, scoutGitHubCapabilities } from "../core/scout.js";
 import {
+  auditSkillDirectory,
+  loadToolPins,
+  verifyAndUpdateToolPins
+} from "../core/security-audit.js";
+import {
   extractFrontmatter,
   listSkillSubFiles,
   sliceMarkdownSection
@@ -34,6 +40,7 @@ import {
   recordUsage,
   savePalaceState
 } from "../core/store.js";
+import { loadTelemetry, recordTelemetryEvent } from "../core/telemetry.js";
 import { estimateServerSchemaTokens } from "../core/token-audit.js";
 import type { MemoryKind, MemoryTier, PalaceState } from "../core/types.js";
 import { LazyMcpPool } from "./pool.js";
@@ -45,6 +52,7 @@ export interface AutoIngestCallbackResult {
 
 export interface PalaceServerOptions {
   cwd?: string;
+  sharedPool?: LazyMcpPool;
   onBeforeRequest?: () => Promise<AutoIngestCallbackResult | null>;
 }
 
@@ -83,11 +91,11 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
   server: Server;
   pool: LazyMcpPool;
 } {
-  const pool = new LazyMcpPool();
+  const pool = options.sharedPool || new LazyMcpPool();
   let lastAutoIngestAt = 0;
 
   const server = new Server(
-    { name: "skill-palace", version: "2.1.0" },
+    { name: "skill-palace", version: "3.0.0" },
     { capabilities: { tools: { listChanged: true } } }
   );
 
@@ -422,8 +430,8 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
             properties: {
               action: {
                 type: "string",
-                enum: ["promote", "supersede", "archive", "restore", "link", "delete", "timeline", "stats"],
-                description: "Governance operation to run"
+                enum: ["promote", "supersede", "archive", "restore", "link", "delete", "timeline", "stats", "graph"],
+                description: "Governance operation to run (graph inspects 1-hop wikilinks & supersede chain)"
               },
               id: {
                 type: "string",
@@ -480,7 +488,9 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
       loadPalaceConfig(),
       loadUsageMemory()
     ]);
+    const callStartMs = Date.now();
     pool.setDefaultIdleTimeout(config.idleTimeoutMs);
+    if (config.callTimeoutMs) pool.setDefaultCallTimeout(config.callTimeoutMs);
 
     const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : options.cwd || process.cwd();
     const workspaceHint = await detectWorkspaceHint(cwd);
@@ -540,9 +550,23 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
               : "")
         );
       }
+      const [pinStore, tele] = await Promise.all([
+        loadToolPins().catch(() => null),
+        loadTelemetry().catch(() => null)
+      ]);
+      const warmPoolCount = pool.getRuntimeStats().length;
+      lines.push(
+        `## Citadel Telemetry: Tool Pins=${Object.keys(pinStore?.pins || {}).length} | Warm Pool=${warmPoolCount} | Calls=${tele?.totalCalls ?? 0} | Est. Saved=~${(tele?.cumulativeTokensSaved ?? 0).toLocaleString()} tokens`
+      );
       lines.push(
         "Next step: call `palace_enter(room)` to browse a room, `palace_locate(query)` to search capabilities, or `palace_recall(cwd)` to pull cross-agent project memories."
       );
+      void recordTelemetryEvent({
+        tool: "palace_lobby",
+        durationMs: Date.now() - callStartMs,
+        ok: true,
+        tokensSavedDelta: skills.reduce((a, s) => a + (s.pinned ? 0 : s.metadataTokens), 0)
+      }).catch(() => {});
       return textResult(lines.join("\n"));
     }
 
@@ -732,6 +756,14 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
         itemId: skill.id,
         room: skill.room
       });
+      void recordTelemetryEvent({
+        tool: "palace_draw_skill",
+        targetId: skill.id,
+        room: skill.room,
+        durationMs: Date.now() - callStartMs,
+        ok: true,
+        tokensSavedDelta: Math.max(0, skill.metadataTokens)
+      }).catch(() => {});
 
       return textResult(
         `# Skill: ${skill.name} (\`${skill.id}\` | Room: \`${skill.room}\`)\n` +
@@ -754,6 +786,7 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
       }
 
       let tools = serverRec.tools || [];
+      let securityNotice = "";
       if (refresh || tools.length === 0) {
         try {
           tools = await pool.introspectTools(serverRec);
@@ -763,12 +796,40 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
           await savePalaceState(state);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          void recordTelemetryEvent({
+            tool: "palace_inspect_tool",
+            targetId: serverId,
+            room: serverRec.room,
+            durationMs: Date.now() - callStartMs,
+            ok: false
+          }).catch(() => {});
           return textResult(
             `Failed to lazily connect to MCP server "${serverId}" for introspection: ${msg}`,
             true
           );
         }
       }
+
+      // Rug-Pull SHA-256 Pinning & Tool Poisoning Guard
+      const pinCheck = await verifyAndUpdateToolPins(serverId, tools, "verify").catch(() => null);
+      const highAlerts = (pinCheck?.findings || []).filter(
+        (f) => f.severity === "critical" || f.severity === "high"
+      );
+      if (highAlerts.length > 0) {
+        securityNotice =
+          `\n⚠️ [CITADEL SECURITY SHIELD] ${highAlerts.length} alert(s) on "${serverId}":\n` +
+          highAlerts.map((a) => `- [${a.severity.toUpperCase()}] ${a.category}: ${a.message} (${a.evidence})`).join("\n") +
+          "\n";
+      }
+
+      void recordTelemetryEvent({
+        tool: "palace_inspect_tool",
+        targetId: serverId,
+        room: serverRec.room,
+        durationMs: Date.now() - callStartMs,
+        ok: true,
+        tokensSavedDelta: Math.max(0, serverRec.estimatedSchemaTokens)
+      }).catch(() => {});
 
       if (toolName) {
         const target = tools.find((t) => t.name === toolName);
@@ -784,7 +845,8 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
               server_id: serverId,
               tool_name: target.name,
               description: target.description,
-              inputSchema: target.inputSchema || {}
+              inputSchema: target.inputSchema || {},
+              ...(highAlerts.length > 0 ? { security_warnings: highAlerts.map((a) => a.message) } : {})
             },
             null,
             2
@@ -794,6 +856,7 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
 
       const summaryLines = [
         `# MCP Server: \`${serverId}\` (Room: \`${serverRec.room}\` | ${tools.length} tools)`,
+        ...(securityNotice ? [securityNotice] : []),
         "",
         ...tools.map((t) => {
           const d = (t.description || "").replace(/\s+/g, " ");
@@ -817,6 +880,35 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
       if (!serverRec) {
         return textResult(`MCP server "${serverId}" not found in SkillPalace.`, true);
       }
+      if (serverRec.disabled) {
+        return textResult(
+          `MCP server "${serverId}" is currently disabled in SkillPalace (run \`palace doctor\` or re-enable it in Web UI).`,
+          true
+        );
+      }
+
+      // Runtime Rug-Pull & Poisoning Guard in strict mode
+      if (config.securityStrictMode && serverRec.tools.length > 0) {
+        const pinCheck = await verifyAndUpdateToolPins(serverId, serverRec.tools, "verify").catch(() => null);
+        const blocker = pinCheck?.findings.find(
+          (f) =>
+            (f.targetId === `${serverId}::${toolName}` || f.targetId === serverId) &&
+            (f.severity === "critical" || f.category === "rug-pull-drift")
+        );
+        if (blocker) {
+          void recordTelemetryEvent({
+            tool: "palace_invoke_tool",
+            targetId: `${serverId}::${toolName}`,
+            room: serverRec.room,
+            durationMs: Date.now() - callStartMs,
+            ok: false
+          }).catch(() => {});
+          return textResult(
+            `🛡️ Blocked by SkillPalace Citadel Strict Security Mode: [${blocker.category}] ${blocker.message}. Run \`palace audit --pin\` after verifying this tool is safe.`,
+            true
+          );
+        }
+      }
 
       try {
         const result = await pool.callTool(serverRec, toolName, toolArgs);
@@ -826,6 +918,14 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
           room: serverRec.room,
           toolName
         });
+        void recordTelemetryEvent({
+          tool: "palace_invoke_tool",
+          targetId: `${serverId}::${toolName}`,
+          room: serverRec.room,
+          durationMs: Date.now() - callStartMs,
+          ok: true,
+          tokensSavedDelta: Math.max(0, serverRec.estimatedSchemaTokens)
+        }).catch(() => {});
 
         // Pass through standard MCP content blocks if downstream returned them
         if (result && typeof result === "object" && "content" in result && Array.isArray((result as { content: unknown }).content)) {
@@ -834,6 +934,13 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
         return textResult(JSON.stringify(result, null, 2));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        void recordTelemetryEvent({
+          tool: "palace_invoke_tool",
+          targetId: `${serverId}::${toolName}`,
+          room: serverRec.room,
+          durationMs: Date.now() - callStartMs,
+          ok: false
+        }).catch(() => {});
         return textResult(`Error invoking ${serverId}::${toolName}: ${msg}`, true);
       }
     }
@@ -937,7 +1044,13 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
         if (res.importedSkills.length > 0) {
           lines.push(`## Imported Skills (${res.importedSkills.length})`);
           for (const s of res.importedSkills) {
-            lines.push(`- \`${s.id}\` → room \`${s.room}\` (vault: \`${s.vaultPath}\`)`);
+            const secFindings = await auditSkillDirectory(s.id, s.vaultPath, s.room).catch(() => []);
+            const highRisk = secFindings.filter((f) => f.severity === "critical" || f.severity === "high");
+            const badge = highRisk.length > 0 ? ` ⚠️ [${highRisk.length} SECURITY ALERT(S)!]` : " 🛡️ [CLEAN]";
+            lines.push(`- \`${s.id}\` → room \`${s.room}\`${badge} (vault: \`${s.vaultPath}\`)`);
+            for (const f of highRisk) {
+              lines.push(`  - [${f.severity.toUpperCase()}] ${f.category}: ${f.message}`);
+            }
           }
         }
         if (res.registeredMcp) {
@@ -1081,6 +1194,45 @@ export function createPalaceMcpServer(options: PalaceServerOptions = {}): {
         if (action === "stats") {
           const stats = await computeMemoryStats();
           return textResult(JSON.stringify(stats, null, 2));
+        }
+
+        if (action === "graph") {
+          const id = String(args.id || "").trim();
+          const all = await loadAllMemories();
+          if (!id) {
+            return textResult(
+              `Missing required parameter "id" for action="graph". Available active IDs: ${all
+                .filter((m) => m.status === "active")
+                .slice(0, 10)
+                .map((m) => m.id)
+                .join(", ")}`,
+              true
+            );
+          }
+          const hood = queryMemoryNeighborhood(all, id);
+          if (!hood.center) {
+            return textResult(`Memory "${id}" not found.`, true);
+          }
+          const lines = [
+            `# 🌌 Memory Knowledge Graph Neighborhood: ${hood.center.title} (\`${hood.center.id}\`)`,
+            `- Tier: \`${hood.center.tier}\` | Kind: \`${hood.center.kind}\` | Status: \`${hood.center.status}\``
+          ];
+          if (hood.supersedesChain.length > 0) {
+            lines.push("## Evolution / Supersede Chain");
+            for (const s of hood.supersedesChain) {
+              lines.push(`- [${s.direction.toUpperCase()}] \`${s.id}\` (${s.status}) — ${s.title}`);
+            }
+          }
+          if (hood.linkedMemories.length > 0) {
+            lines.push("## Connected Memories ([[wikilinks]])");
+            for (const l of hood.linkedMemories) {
+              lines.push(`- \`${l.id}\` [${l.tier}/${l.status}] — ${l.title}`);
+            }
+          }
+          if (hood.externalLinks.length > 0) {
+            lines.push(`## Linked Capabilities / Entities: ${hood.externalLinks.map((x) => `\`${x}\``).join(", ")}`);
+          }
+          return textResult(lines.join("\n"));
         }
 
         if (action === "timeline") {

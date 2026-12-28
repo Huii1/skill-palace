@@ -4,7 +4,7 @@
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · [Releases](https://github.com/Huii1/skill-palace/releases) · [Feature Wishlist](https://github.com/Huii1/skill-palace/issues/new?template=feature_request.yml)
 
-[![Release v2.1.0](https://img.shields.io/badge/release-v2.1.0-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v2.1.0)
+[![Release v3.0.0](https://img.shields.io/badge/release-v3.0.0_Citadel-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v3.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20.0.0-38BDF8?style=flat-square)](https://nodejs.org)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%20%7C%20SSE%20%7C%20HTTP-8B5CF6?style=flat-square)](https://modelcontextprotocol.io)
@@ -80,6 +80,14 @@ flowchart LR
     L2 --> L3[L3: Lazy Downstream MCP Pool<br/>0 Idle RAM · Auto-Sleep]
     L1 -. Local Gap? .-> EV[🧬 palace_scout + palace_evolve<br/>GitHub Skill & Dormant MCP Auto-Import]
 ```
+
+### What's New in v3.0.0 — Citadel Edition (Zero-Dependency Powerhouse · Still Strictly 12 Meta-Tools / 0 Token Bloat)
+- **🛡️ Zero-Cloud Dual-Track Security Shield & Rug-Pull SHA-256 Pinning (`palace audit --pin`)**: Locally scans all Skills (`SKILL.md` + `scripts/`) and MCP tool schemas for covert prompt injection, Unicode BiDi / Tag steganography, credential exfiltration, and tool shadowing — plus cryptographic SHA-256 Tool Pinning to block silent upstream MCP "Rug Pulls" at runtime (`securityStrictMode`).
+- **🔄 Non-Destructive Ecosystem Updater (`palace update [--check|--apply]`)**: Concurrently checks & safely upgrades `skills.sh` lockfile skills (auto-injecting `GIT_LFS_SKIP_SMUDGE=1` + `--filter=blob:none --sparse` to defeat LFS/giant-repo failures), local Git MCP repos (**auto-detecting and protecting dirty local modifications!**), and NPM MCP packages — always creating a rollback snapshot first.
+- **⚡ Zero-Native-Compile Hybrid RRF v3 Search**: Upgrades `palace_locate` and `palace_recall` with **BM25 + Subword Char-Trigram Sparse Semantic Cosine + Reciprocal Rank Fusion (RRF)** (plus optional zero-dependency local Ollama/OpenAI dense embedding slot), tolerating typos and cross-lingual phrasing in `<5ms` with zero C++ builds or Docker.
+- **🌌 Interactive Knowledge Graph & Auto-WikiLink Weaver**: New **`🏛️ Floorplan ⇄ 🌌 Knowledge Graph`** force-directed canvas view in `palace ui` visualizing Rooms, Skills, MCPs, Combos, Obsidian `[[wikilinks]]`, and `supersedes` evolution chains; `saveMemory` auto-weaves links to related memories, and `palace_memory_manage(action="graph")` inspects 1-hop neighborhoods.
+- **🔥 Self-Healing MCP Pool, Telemetry & Auto-HotPocket (`palace stats`)**: `LazyMcpPool` now forwards custom HTTP/SSE headers, enforces call timeouts, auto-reconnects once on crashes, tracks cumulative tokens saved, and recommends Hot-Pocket promotions/demotions.
+- **🌐 Shared Local Streamable HTTP Gateway (`palace serve --http`) & Self-Healing Doctor (`palace doctor --fix`)**: Share one warm MCP pool across multiple agents via `http://127.0.0.1:4790/mcp` (keeping default `stdio` 100% compatible), and safely auto-heal ghost MCPs, dangling skills, and duplicate rules with automatic backup snapshots — verified by **26/26** automated tests + **real Edge Headless CDP E2E**.
 
 ### What's New in v2.1.0 — Hardening, Zero-Leak Isolation & Real Browser E2E
 - **Strict Cross-Project Isolation (`project` + `episodic`)**: Episodic auto-captures bound to Project A can never leak into Project B; leading slash commands (`/plan`, `/goal`, `/compact`, `/grill-me`) are stripped before matching.

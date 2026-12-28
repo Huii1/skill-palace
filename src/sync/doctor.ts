@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import YAML from "yaml";
 import { getAllClientAdapters } from "../adapters/clients.js";
-import { RULE_START_MARKER } from "../adapters/types.js";
-import { computeMemoryStats } from "../core/memory-store.js";
-import { loadPalaceState } from "../core/store.js";
+import { removeRuleBlock, RULE_START_MARKER } from "../adapters/types.js";
+import { computeMemoryStats, ensureMemoryVaultDirs } from "../core/memory-store.js";
+import { loadPalaceState, savePalaceState } from "../core/store.js";
 import type { ClientId } from "../core/types.js";
-import { listBackups } from "./backup.js";
+import { BackupRecorder, listBackups } from "./backup.js";
 
 export interface DoctorIssue {
   severity: "error" | "warn" | "info";
@@ -66,6 +66,7 @@ export async function runPalaceDoctor(clients?: ClientId[]): Promise<DoctorRepor
   const mcps = Object.values(state.mcpServers);
   let mcpsBroken = 0;
   for (const m of mcps) {
+    if (m.disabled) continue;
     if (m.transport.type === "stdio") {
       const cmd = m.transport.command;
       let broken = false;
@@ -213,5 +214,124 @@ export async function runPalaceDoctor(clients?: ClientId[]): Promise<DoctorRepor
       memoriesActive
     },
     issues
+  };
+}
+
+export interface DoctorFixAction {
+  category: DoctorIssue["category"];
+  target: string;
+  action: string;
+  applied: boolean;
+}
+
+export interface DoctorFixReport {
+  fixedAt: string;
+  dryRun: boolean;
+  backupId?: string;
+  actions: DoctorFixAction[];
+  after: DoctorReport;
+}
+
+/**
+ * Safe self-healing repair (`palace doctor --fix`):
+ * Always creates a backup snapshot before modifying any file or palace state.
+ */
+export async function fixPalaceIssues(options: {
+  clients?: ClientId[];
+  dryRun?: boolean;
+} = {}): Promise<DoctorFixReport> {
+  const dryRun = Boolean(options.dryRun);
+  const before = await runPalaceDoctor(options.clients);
+  const state = await loadPalaceState();
+  const actions: DoctorFixAction[] = [];
+  const recorder = dryRun ? null : new BackupRecorder("palace-doctor-fix", state.managedClients);
+  let stateChanged = false;
+
+  // 1. Ensure shared memory vault folders exist
+  if (!dryRun) {
+    await ensureMemoryVaultDirs().catch(() => {});
+  }
+
+  // 2. Reconcile missing Skill directories (fallback to vaultPath/originalPath if intact, otherwise prune dead index entry)
+  for (const issue of before.issues.filter((i) => i.category === "skill")) {
+    const rec = state.skills[issue.target];
+    if (!rec) continue;
+    const alt = [rec.vaultPath, ...rec.originalPaths].find(
+      (p) => p && existsSync(join(p, "SKILL.md"))
+    );
+    if (alt) {
+      actions.push({
+        category: "skill",
+        target: rec.id,
+        action: `Relinked activePath to valid directory ${alt}`,
+        applied: !dryRun
+      });
+      if (!dryRun) {
+        rec.activePath = alt;
+        rec.updatedAt = new Date().toISOString();
+        stateChanged = true;
+      }
+    } else {
+      actions.push({
+        category: "skill",
+        target: rec.id,
+        action: `Removed dangling index entry for deleted skill "${rec.id}"`,
+        applied: !dryRun
+      });
+      if (!dryRun) {
+        delete state.skills[rec.id];
+        stateChanged = true;
+      }
+    }
+  }
+
+  // 3. Soft-disable broken non-system MCP entries (never destroys external client config files)
+  for (const issue of before.issues.filter((i) => i.category === "mcp")) {
+    const rec = state.mcpServers[issue.target];
+    if (!rec || rec.isSystemBase || rec.disabled) continue;
+    actions.push({
+      category: "mcp",
+      target: rec.id,
+      action: `Marked broken MCP "${rec.id}" as disabled in Palace index (${issue.message})`,
+      applied: !dryRun
+    });
+    if (!dryRun) {
+      rec.disabled = true;
+      rec.updatedAt = new Date().toISOString();
+      stateChanged = true;
+    }
+  }
+
+  // 4. Deduplicate Gemini CLI rule block when Antigravity already manages ~/.gemini/config/GEMINI.md
+  for (const issue of before.issues.filter(
+    (i) => i.category === "client-config" && i.severity === "info" && i.message.includes("Duplicate SkillPalace rule block")
+  )) {
+    const adapter = getAllClientAdapters().find((a) => a.id === issue.target);
+    if (!adapter) continue;
+    const rulePath = adapter.getRuleFilePath();
+    actions.push({
+      category: "client-config",
+      target: adapter.id,
+      action: `Removed duplicate SkillPalace rule block from ${rulePath}`,
+      applied: !dryRun
+    });
+    if (!dryRun) {
+      if (recorder) await recorder.backupFile(adapter.id, rulePath);
+      await removeRuleBlock(rulePath).catch(() => {});
+    }
+  }
+
+  if (stateChanged && !dryRun) {
+    await savePalaceState(state);
+  }
+  const manifest = recorder ? await recorder.finalize() : null;
+  const after = dryRun ? before : await runPalaceDoctor(options.clients);
+
+  return {
+    fixedAt: new Date().toISOString(),
+    dryRun,
+    backupId: manifest?.id,
+    actions,
+    after
   };
 }

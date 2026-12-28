@@ -16,6 +16,7 @@ import { getPalacePaths } from "./core/paths.js";
 import { runReflexHook, runStopCaptureHook } from "./core/reflex.js";
 import { evolveFromGitHubRepo, scoutGitHubCapabilities } from "./core/scout.js";
 import { searchPalace } from "./core/search.js";
+import { auditPalaceSecurity } from "./core/security-audit.js";
 import {
   loadPalaceConfig,
   loadPalaceState,
@@ -23,6 +24,7 @@ import {
   savePalaceConfig,
   savePalaceState
 } from "./core/store.js";
+import { computeAutoHotPocketRecommendations, loadTelemetry } from "./core/telemetry.js";
 import { computeTokenAudit } from "./core/token-audit.js";
 import type {
   ClientId,
@@ -31,10 +33,12 @@ import type {
   PalaceState,
   TokenAuditSummary
 } from "./core/types.js";
+import { startPalaceHttpGateway } from "./mcp/http-server.js";
 import { startPalaceStdioServer } from "./mcp/server.js";
 import { listBackups, restoreBackup } from "./sync/backup.js";
-import { runPalaceDoctor } from "./sync/doctor.js";
+import { fixPalaceIssues, runPalaceDoctor } from "./sync/doctor.js";
 import { manageReflexHooks } from "./sync/hooks.js";
+import { runEcosystemUpdate } from "./sync/updater.js";
 import {
   addLocalSkillToPalace,
   applyPalace,
@@ -148,7 +152,7 @@ function openBrowser(url: string) {
 
 function printHelp() {
   console.log(`
-${C.bold}${C.cyan}🏛️  SkillPalace (v2.1.0)${C.reset} — Memory Palace for AI Skills, MCPs & Cross-Agent Shared Memory
+${C.bold}${C.cyan}🏛️  SkillPalace (v3.0.0 Citadel)${C.reset} — Memory Palace for AI Skills, MCPs, Security Shield & Cross-Agent Shared Memory
 
 ${C.bold}Usage:${C.reset}
   palace <command> [options]
@@ -163,25 +167,29 @@ ${C.bold}Core Commands:${C.reset}
         [--no-prune-mcps]              Keep existing MCP servers alongside skill-palace
   restore [backup-id]                  100% lossless restore from a timestamped backup snapshot
   backups                              List all available rollback snapshots
-  doctor [--json]                      Audit MCP executables, Skill vault integrity, client config syntax & backups
+  doctor [--fix] [--dry-run] [--json]  Audit & safely auto-heal broken Skills, ghost MCPs, duplicate rules & memory vault
+  audit [--pin] [--strict] [--json]    Zero-cloud Security Shield: scan Skills & MCPs for poisoning/BiDi/exfil + Rug-Pull SHA-256 Pin
+  update [--check|--apply] [--json]    Ecosystem Updater: LFS-safe sparse skills.sh sync + dirty-protected Git MCPs + NPM MCPs
+         [--skills-only|--git-only|--npm-only]
+  stats [--json]                       Show cumulative tokens saved, telemetry & Auto-HotPocket promote/demote recommendations
   verify [--probe-mcp <id>]            Run live end-to-end MCP gateway verification (L0->L1->L2->L3)
   export-mcp                           Print universal mcpServers JSON snippet for Cherry Studio / Zed / any MCP client
 
 ${C.bold}Palace Management:${C.reset}
-  search <query> [--room <id>]         Test bilingual BM25 + synonym search across all rooms
+  search <query> [--room <id>]         Test Hybrid RRF v3 (BM25 + subword semantic + synonym) search across all rooms
   pin <id> / unpin <id>                Promote to Hot Pocket (native) or return to Memory Palace vault
   move <id> <room-id>                  Move a Skill or MCP server into another room
   add <local-skill-dir> [--room <id>]  Import a local Skill folder directly into the Palace Vault
   scout <query> [--kind all|mcp|skill] Scout GitHub for top-starred Skills & MCPs (auto-uses gh CLI / GITHUB_TOKEN)
-  evolve <owner/repo> [--as-mcp]       Import GitHub Skill pack OR register dormant MCP server straight into Vault
+  evolve <owner/repo> [--as-mcp]       Import GitHub Skill pack OR register dormant MCP server (auto security-audited)
   hooks <install|remove> [--clients]   Install/remove Neural Reflex + Stop auto-capture hooks (Antigravity & Claude)
   reflex --client <agy|claude> [--event prompt|stop|precompact]  Internal <15ms hook runner
   memory <list|search|add|handover|import|sync|stats>            Cross-Agent Shared Memory (Obsidian MD + Git)
   watch                                Real-time auto-ingest watcher for newly installed Skills & MCPs
 
 ${C.bold}Runtime & UI:${C.reset}
-  serve                                Run as stdio MCP server (12 compact meta-tools: Skills + MCP + Shared Memory)
-  ui [--port 4789] [--daemon|--stop|--status] [--no-open]        Launch interactive 2D Memory Palace Web UI
+  serve [--http] [--port 4790]         Run MCP server (default stdio; --http starts shared Streamable HTTP local gateway)
+  ui [--port 4789] [--daemon|--stop|--status] [--no-open]        Launch Memory Palace & Knowledge Graph Web UI
 `);
 }
 
@@ -473,9 +481,154 @@ async function main() {
   }
 
   if (command === "serve") {
+    if (flags.http) {
+      const port = typeof flags.port === "string" ? Number(flags.port) : 4790;
+      const gw = await startPalaceHttpGateway({
+        port,
+        onBeforeRequest: () => autoIngestIfNeeded()
+      });
+      console.log(
+        `${C.green}🌐 SkillPalace Shared Streamable HTTP Gateway:${C.reset} ${C.bold}${gw.url}${C.reset} (health: http://127.0.0.1:${gw.port}/health)`
+      );
+      process.once("SIGINT", async () => {
+        await gw.close();
+        process.exit(0);
+      });
+      process.once("SIGTERM", async () => {
+        await gw.close();
+        process.exit(0);
+      });
+      return;
+    }
     await startPalaceStdioServer({
       onBeforeRequest: () => autoIngestIfNeeded()
     });
+    return;
+  }
+
+  if (command === "audit") {
+    const state = await loadPalaceState();
+    const report = await auditPalaceSecurity(state, { pin: Boolean(flags.pin) });
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+      if (flags.strict && !report.safe) process.exitCode = 1;
+      return;
+    }
+    console.log("");
+    console.log(
+      `${C.bold}${report.safe ? C.green : C.red}🛡️  SkillPalace Citadel Security Shield — ${report.safe ? "SAFE" : "RISKS DETECTED"} (Risk Score: ${report.riskScore}/100)${C.reset}`
+    );
+    console.log(
+      `  Scanned : ${report.summary.skillsScanned} Skills | ${report.summary.mcpsScanned} MCPs (${report.summary.toolsScanned} tools) | Tool Pins: ${report.summary.toolsPinned}`
+    );
+    console.log(
+      `  Alerts  : ${C.red}critical=${report.summary.critical}${C.reset} | ${C.yellow}high=${report.summary.high}${C.reset} | medium=${report.summary.medium} | low=${report.summary.low} | rug-pull drifts=${report.summary.rugPullDrifts}`
+    );
+    if (flags.pin) {
+      console.log(`  ${C.green}✓${C.reset} Updated SHA-256 Tool Pin lockfile (${report.summary.toolsPinned} pinned tools).`);
+    }
+    if (report.findings.length > 0) {
+      console.log("");
+      for (const f of report.findings.slice(0, 25)) {
+        const badge =
+          f.severity === "critical" || f.severity === "high"
+            ? `${C.red}[${f.severity.toUpperCase()}]${C.reset}`
+            : f.severity === "medium"
+              ? `${C.yellow}[MED]${C.reset}`
+              : `${C.dim}[LOW]${C.reset}`;
+        console.log(`  ${badge} (${f.category}) ${C.bold}${f.targetId}${C.reset}${f.file ? ` (${f.file})` : ""}: ${f.message}`);
+        console.log(`         ${C.dim}Evidence: ${f.evidence}${C.reset}`);
+      }
+      if (report.findings.length > 25) {
+        console.log(`  ${C.dim}... and ${report.findings.length - 25} more finding(s). Use --json for full report.${C.reset}`);
+      }
+    }
+    console.log("");
+    if (flags.strict && !report.safe) process.exitCode = 1;
+    return;
+  }
+
+  if (command === "update") {
+    const apply = Boolean(flags.apply);
+    const skillsOnly = Boolean(flags["skills-only"]);
+    const gitOnly = Boolean(flags["git-only"]);
+    const npmOnly = Boolean(flags["npm-only"]);
+    const anyOnly = skillsOnly || gitOnly || npmOnly;
+    const report = await runEcosystemUpdate({
+      apply,
+      includeSkills: !anyOnly || skillsOnly,
+      includeGitMcps: !anyOnly || gitOnly,
+      includeNpmMcps: !anyOnly || npmOnly,
+      filterIds: args.length > 0 ? args : undefined
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log("");
+    console.log(
+      `${C.bold}${C.cyan}🔄 SkillPalace Ecosystem Updater (${apply ? "APPLY" : "CHECK"})${C.reset}` +
+        (report.backupId ? ` | Backup: ${report.backupId}` : "")
+    );
+    console.log(
+      `  Checked=${report.summary.totalChecked} | Up-to-date=${C.green}${report.summary.upToDate}${C.reset} | Available=${C.yellow}${report.summary.updateAvailable}${C.reset} | Updated=${C.green}${report.summary.updated}${C.reset} | Protected(Dirty)=${C.magenta}${report.summary.protectedDirty}${C.reset} | Errors=${C.red}${report.summary.errors}${C.reset}`
+    );
+    const interesting = report.items.filter((i) => i.status !== "up-to-date");
+    if (interesting.length > 0) {
+      console.log("");
+      for (const item of interesting) {
+        const color =
+          item.status === "updated"
+            ? C.green
+            : item.status === "update-available"
+              ? C.yellow
+              : item.status === "protected-dirty"
+                ? C.magenta
+                : C.red;
+        console.log(`  ${color}[${item.status.toUpperCase()}]${C.reset} (${item.kind}) ${C.bold}${item.name}${C.reset}: ${item.message}`);
+      }
+    } else {
+      console.log(`  ${C.green}✓ Everything checked is already up to date!${C.reset}`);
+    }
+    if (!apply && report.summary.updateAvailable > 0) {
+      console.log(`\n  ${C.dim}Run \`palace update --apply\` to safely upgrade with automatic rollback snapshot.${C.reset}`);
+    }
+    console.log("");
+    return;
+  }
+
+  if (command === "stats") {
+    const [state, usage, telemetry] = await Promise.all([
+      loadPalaceState(),
+      loadUsageMemory(),
+      loadTelemetry()
+    ]);
+    const recs = computeAutoHotPocketRecommendations(state, usage);
+    const avgMs = telemetry.totalCalls > 0 ? Math.round(telemetry.totalDurationMs / telemetry.totalCalls) : 0;
+    const successRate =
+      telemetry.totalCalls > 0 ? Math.round((telemetry.totalSuccess / telemetry.totalCalls) * 100) : 100;
+    if (flags.json) {
+      console.log(JSON.stringify({ telemetry, avgMs, successRate, recommendations: recs }, null, 2));
+      return;
+    }
+    console.log("");
+    console.log(`${C.bold}${C.cyan}📊 SkillPalace Citadel Telemetry & Auto-HotPocket${C.reset}`);
+    console.log(
+      `  Gateway Calls   : ${telemetry.totalCalls} (success=${successRate}%, avg=${avgMs}ms)`
+    );
+    console.log(
+      `  Cumulative Saved: ${C.green}${C.bold}~${telemetry.cumulativeTokensSaved.toLocaleString()} tokens${C.reset}`
+    );
+    if (recs.length > 0) {
+      console.log(`\n${C.bold}  Auto-HotPocket Recommendations (${recs.length}):${C.reset}`);
+      for (const r of recs) {
+        const badge = r.action === "promote" ? `${C.yellow}[PROMOTE 🔥]${C.reset}` : `${C.green}[DEMOTE 📦]${C.reset}`;
+        console.log(`    ${badge} ${C.bold}${r.id}${C.reset} (${r.itemType}/${r.room}) — ${r.reason}`);
+      }
+    } else {
+      console.log(`  ${C.dim}Auto-HotPocket: Current Hot Pocket allocation is well-balanced.${C.reset}`);
+    }
+    console.log("");
     return;
   }
 
@@ -579,6 +732,29 @@ async function main() {
 
   if (command === "doctor") {
     const clients = parseClientsFlag(flags.clients);
+    if (flags.fix) {
+      const fixReport = await fixPalaceIssues({ clients, dryRun: Boolean(flags["dry-run"]) });
+      if (flags.json) {
+        console.log(JSON.stringify(fixReport, null, 2));
+        return;
+      }
+      console.log("");
+      console.log(
+        `${C.bold}${C.green}🩺 SkillPalace Doctor --fix${fixReport.dryRun ? " [DRY-RUN]" : ""}${C.reset}` +
+          (fixReport.backupId ? ` (backup: ${fixReport.backupId})` : "")
+      );
+      if (fixReport.actions.length === 0) {
+        console.log("  No auto-fixable issues found.");
+      } else {
+        for (const a of fixReport.actions) {
+          console.log(`  ${C.green}✓${C.reset} (${a.category}) ${C.bold}${a.target}${C.reset}: ${a.action}`);
+        }
+      }
+      console.log(
+        `  Post-fix status: ${fixReport.after.healthy ? `${C.green}HEALTHY${C.reset}` : `${C.yellow}${fixReport.after.issues.length} issue(s) remaining${C.reset}`}\n`
+      );
+      return;
+    }
     const report = await runPalaceDoctor(clients);
     if (flags.json) {
       console.log(JSON.stringify(report, null, 2));

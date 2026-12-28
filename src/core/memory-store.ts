@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, parse, relative, resolve } from "node:path";
 import YAML from "yaml";
+import { discoverAutoWikiLinks } from "./knowledge-graph.js";
 import { getPalacePaths, normalizePathKey } from "./paths.js";
 import { loadPalaceConfig } from "./store.js";
 import type { MemoryKind, MemoryRecord, MemoryStatus, MemoryStats, MemoryTier } from "./types.js";
@@ -546,11 +547,20 @@ export async function saveMemory(input: SaveMemoryInput): Promise<{
     }
   }
 
+  const autoLinks = discoverAutoWikiLinks({
+    title: input.title,
+    content: input.content,
+    selfId: id,
+    existingMemories: existing,
+    maxLinks: 5
+  });
+
   const baseLinks = normalizeLinks(
     [
       ...(existingTarget?.links || []),
       ...(input.links || []),
-      ...toSupersede.map((m) => m.id)
+      ...toSupersede.map((m) => m.id),
+      ...autoLinks
     ],
     input.content
   );

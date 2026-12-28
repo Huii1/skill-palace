@@ -15,6 +15,9 @@ export interface PalacePaths {
   memoryIndexCacheJson: string;
   reflexDedupJson: string;
   uiPidFile: string;
+  toolPinsJson: string;
+  telemetryJson: string;
+  embedCacheJson: string;
   backupsDir: string;
   logsDir: string;
 }
@@ -53,6 +56,9 @@ export function getPalacePaths(): PalacePaths {
     memoryIndexCacheJson: join(memoryDir, ".index-cache.json"),
     reflexDedupJson: join(root, "reflex-dedup.json"),
     uiPidFile: join(root, "ui.pid"),
+    toolPinsJson: join(root, "tool-pins.json"),
+    telemetryJson: join(root, "telemetry.json"),
+    embedCacheJson: join(root, "embed-cache.json"),
     backupsDir: join(root, "backups"),
     logsDir: join(root, "logs")
   };

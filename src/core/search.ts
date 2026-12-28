@@ -1,3 +1,4 @@
+import { computeSubwordCosineScores, fuseReciprocalRanks } from "./hybrid-rank.js";
 import type { PalaceConfig, PalaceState, SearchHit, UsageMemory } from "./types.js";
 
 /**
@@ -263,7 +264,13 @@ export function searchPalace(
 
   const N = docs.length;
   const usage = options.usage;
-  const results: SearchHit[] = [];
+  const bm25Scores = new Map<string, { doc: SearchDoc; score: number; matchedTerms: string[] }>();
+
+  // 1. Subword char-trigram sparse semantic cosine similarity (typo & variant tolerant)
+  const subwordScores = computeSubwordCosineScores(
+    rawQuery,
+    docs.map((d) => ({ id: `${d.itemType}:${d.id}`, text: `${d.name} ${d.room} ${d.description} ${d.rawText}` }))
+  );
 
   for (const doc of docs) {
     let score = 0;
@@ -298,15 +305,20 @@ export function searchPalace(
       }
     }
 
-    if (score <= 0) continue;
+    const docKey = `${doc.itemType}:${doc.id}`;
+    const semCos = subwordScores.get(docKey) || 0;
+    if (score <= 0 && semCos < 0.16) continue;
+    if (score <= 0 && semCos >= 0.16) {
+      matchedTerms.push(`~semantic(${Math.round(semCos * 100)}%)`);
+    }
 
     // Workspace preferred room gentle boost
     if (options.preferredRoom && doc.room === options.preferredRoom) {
-      score *= 1.18;
+      score = score > 0 ? score * 1.18 : score;
     }
 
     // Neural usage-memory boost (rewards frequently successful pathways)
-    if (usage) {
+    if (usage && score > 0) {
       const key = `${doc.itemType === "mcp_tool" ? "mcp" : doc.itemType}:${doc.serverId || doc.id}`;
       const hits = usage.itemCounts[key] || 0;
       if (hits > 0) {
@@ -318,16 +330,46 @@ export function searchPalace(
       }
     }
 
+    bm25Scores.set(docKey, { doc, score, matchedTerms });
+  }
+
+  // 2. Reciprocal Rank Fusion (RRF) blending BM25 lexical + Subword sparse semantic cosine
+  const bm25Ranked = Array.from(bm25Scores.entries())
+    .filter(([, v]) => v.score > 0)
+    .sort((a, b) => b[1].score - a[1].score)
+    .map(([k]) => k);
+  const subwordRanked = Array.from(subwordScores.entries())
+    .filter(([k]) => bm25Scores.has(k))
+    .sort((a, b) => b[1] - a[1])
+    .map(([k]) => k);
+  const rrfMap = fuseReciprocalRanks(
+    [
+      { ids: bm25Ranked, weight: 1.0 },
+      { ids: subwordRanked, weight: 0.45 }
+    ],
+    60
+  );
+
+  const results: SearchHit[] = [];
+  for (const [docKey, entry] of bm25Scores.entries()) {
+    const semCos = subwordScores.get(docKey) || 0;
+    const rrfBonus = (rrfMap.get(docKey) || 0) * 140;
+    // Preserve BM25 score magnitude (so reflex thresholds remain calibrated) while rewarding RRF + subword consensus
+    let finalScore = entry.score > 0 ? entry.score + rrfBonus + semCos * 4.5 : semCos * 14 + rrfBonus;
+    if (options.preferredRoom && entry.doc.room === options.preferredRoom && entry.score <= 0) {
+      finalScore *= 1.15;
+    }
+
     results.push({
-      itemType: doc.itemType,
-      id: doc.id,
-      name: doc.name,
-      room: doc.room,
-      description: doc.description,
-      score: Number(score.toFixed(2)),
-      pinned: doc.pinned,
-      serverId: doc.serverId,
-      matchedTerms: matchedTerms.slice(0, 6)
+      itemType: entry.doc.itemType,
+      id: entry.doc.id,
+      name: entry.doc.name,
+      room: entry.doc.room,
+      description: entry.doc.description,
+      score: Number(finalScore.toFixed(2)),
+      pinned: entry.doc.pinned,
+      serverId: entry.doc.serverId,
+      matchedTerms: entry.matchedTerms.slice(0, 6)
     });
   }
 

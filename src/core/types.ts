@@ -123,6 +123,7 @@ export interface McpServerRecord {
   /** Estimated schema tokens if exposed directly to client. */
   estimatedSchemaTokens: number;
   idleTimeoutMs?: number;
+  callTimeoutMs?: number;
   mnemonic?: string;
   links?: string[];
   updatedAt: string;
@@ -164,6 +165,18 @@ export interface PalaceConfig {
   memoryDir?: string;
   /** Enable zero-cost Stop/PreCompact hook lightweight episodic capture (default true). */
   memoryAutoStopCapture?: boolean;
+  /** Block high-severity Rug-Pull drift or poisoned tool calls at runtime (default false = warn loudly). */
+  securityStrictMode?: boolean;
+  /** Default timeout in ms for downstream MCP tool calls (default 60000). */
+  callTimeoutMs?: number;
+  /** Optional local Ollama / OpenAI-compatible dense embedding endpoint for 4-way RRF. */
+  embedding?: {
+    enabled: boolean;
+    endpoint: string;
+    model: string;
+    apiKey?: string;
+    timeoutMs?: number;
+  };
   customSynonyms: Record<string, string[]>;
   customRooms: RoomDefinition[];
   watchDebounceMs: number;

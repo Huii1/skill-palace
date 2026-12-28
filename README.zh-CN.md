@@ -4,7 +4,7 @@
 
 [English](./README.md) · [简体中文](./README.zh-CN.md) · [版本发布](https://github.com/Huii1/skill-palace/releases) · [功能许愿池 / 提建议](https://github.com/Huii1/skill-palace/issues/new?template=feature_request.yml)
 
-[![Release v2.1.0](https://img.shields.io/badge/release-v2.1.0-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v2.1.0)
+[![Release v3.0.0](https://img.shields.io/badge/release-v3.0.0_Citadel-D8AE63?style=flat-square)](https://github.com/Huii1/skill-palace/releases/tag/v3.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](./LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20.0.0-38BDF8?style=flat-square)](https://nodejs.org)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%20%7C%20SSE%20%7C%20HTTP-8B5CF6?style=flat-square)](https://modelcontextprotocol.io)
@@ -67,7 +67,16 @@ palace restore
 
 ---
 
-## 🏛️ 六大核心黑科技（v2.1.0 深度打磨与全真测试版）
+## 🏛️ 六大旗舰护城河（v3.0.0 Citadel 穹顶版 · 依然严格仅 12 元工具 0 Token 膨胀）
+
+- **🛡️ 零云依赖双轨安全盾 + 防 Rug-Pull 指纹锁（`palace audit --pin`）**：纯本地扫描全部 Skills（`SKILL.md` + `scripts/`）与 MCP Schema（拦截隐蔽 Prompt Injection、Unicode BiDi / Tag 隐写、凭据外泄脚本与工具仿冒），并用 **SHA-256 Tool Pinning** 锁死工具定义防上游静默篡改投毒；
+- **🔄 全生态防破坏一键更新引擎（`palace update [--check|--apply]`）**：并发 6 路检测并原地更新 `skills.sh`（自动 `GIT_LFS_SKIP_SMUDGE=1` + `--filter=blob:none --sparse` 稀疏克隆根治 LFS/大仓卡死）、本地 Git MCP 仓库（**自动识别 `dirty` 本地魔改并跳过保护！**）与 NPM MCP 包，升级前自动建无损快照；
+- **⚡ 零原生编译混合检索 Hybrid RRF v3**：纯 TS 毫秒级 **BM25 + 子词 Char-Trigram 稀疏语义向量 + RRF 融合**（外加可选本地 Ollama / OpenAI 兼容 Embedding 插槽），彻底攻克拼写微错、连字符变体与长句模糊召回；
+- **🌌 全景交互式知识星图 + 自动 `[[wikilinks]]` 编织**：Web 控制中心左侧主舞台一键切换 **🏛️ 建筑平面图 ⇄ 🌌 知识星图**（力导向可视化 Room / Skill / MCP / Combo / Obsidian 记忆与 `supersedes` 演化链），右侧新增 **🛡️ 守护中心**；写记忆自动编织关联双链；
+- **🔥 自愈热驻留 MCP 池 + 实时遥测 + Auto-HotPocket（`palace stats`）**：支持崩溃自动一次重连、超时熔断、SSE/StreamableHTTP 自定义 Header 鉴权，持续追踪累计省下 Token 并智能建议「高频冷库热装 / 沉睡热装归档」；
+- **🌐 共享本地 Streamable HTTP 网关（`palace serve --http`）+ 自愈医生（`palace doctor --fix`）**：多 Agent 可共享同一热池与索引（默认 `stdio` 100% 兼容），并支持带快照一键安全修复坏索引与幽灵 MCP（通过 **26/26** 自动化测试 + **真机 Edge Headless CDP E2E**）。
+
+### 底层核心架构一览
 
 0. **🧠 跨 Agent 共享记忆与生物防遗忘引擎（v2.1 深度加固）**：
    - **同文件夹无缝跨端接力 + 严苛跨项目零串味**：无论是 `project` 交接单还是 `episodic` 自动留底，只要绑定了项目目录即严格隔离绝不串味；同一窗口任意轮次追问“刚才做了什么 / 继续上次进度”均可精准召回当前项目最新交接单；

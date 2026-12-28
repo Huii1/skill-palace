@@ -13,6 +13,10 @@ interface ActiveHandle {
   lastUsedAt: number;
   idleTimer?: NodeJS.Timeout;
   idleTimeoutMs: number;
+  calls: number;
+  failures: number;
+  totalLatencyMs: number;
+  lastError?: string;
 }
 
 export interface PoolRuntimeEntry {
@@ -20,24 +24,64 @@ export interface PoolRuntimeEntry {
   connectedAt: string;
   lastUsedAt: string;
   idleTimeoutMs: number;
+  calls: number;
+  failures: number;
+  avgLatencyMs: number;
+  lastError?: string;
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function isReconnectableError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes("closed") ||
+    msg.includes("broken pipe") ||
+    msg.includes("epipe") ||
+    msg.includes("econnreset") ||
+    msg.includes("not connected") ||
+    msg.includes("eof") ||
+    msg.includes("terminated")
+  );
 }
 
 /**
- * Lazy-loading MCP downstream process pool.
- * Downstream MCP servers stay completely dormant (0 processes, 0 memory) until
- * first inspected or invoked, then stay warm for fast reuse and sleep after idle timeout.
+ * Self-healing Lazy-loading MCP downstream process pool (v3.0):
+ * - Downstream MCP servers stay dormant (0 processes, 0 memory) until first use.
+ * - Supports Stdio, SSE (with custom headers), and Streamable HTTP (with custom headers).
+ * - Automatically detects unexpected disconnects/crashes and self-heals via 1 transparent reconnect.
+ * - Enforces per-server or default call timeouts and tracks per-server latency/error telemetry.
  */
 export class LazyMcpPool {
   private readonly handles = new Map<string, ActiveHandle>();
   private readonly connecting = new Map<string, Promise<ActiveHandle>>();
   private defaultIdleTimeoutMs: number;
+  private defaultCallTimeoutMs: number;
 
-  constructor(defaultIdleTimeoutMs = 10 * 60 * 1000) {
+  constructor(defaultIdleTimeoutMs = 10 * 60 * 1000, defaultCallTimeoutMs = 60_000) {
     this.defaultIdleTimeoutMs = defaultIdleTimeoutMs;
+    this.defaultCallTimeoutMs = defaultCallTimeoutMs;
   }
 
   setDefaultIdleTimeout(ms: number): void {
     this.defaultIdleTimeoutMs = Math.max(10_000, ms);
+  }
+
+  setDefaultCallTimeout(ms: number): void {
+    this.defaultCallTimeoutMs = Math.max(5_000, ms);
   }
 
   getRuntimeStats(): PoolRuntimeEntry[] {
@@ -45,7 +89,11 @@ export class LazyMcpPool {
       serverId: h.serverId,
       connectedAt: new Date(h.connectedAt).toISOString(),
       lastUsedAt: new Date(h.lastUsedAt).toISOString(),
-      idleTimeoutMs: h.idleTimeoutMs
+      idleTimeoutMs: h.idleTimeoutMs,
+      calls: h.calls,
+      failures: h.failures,
+      avgLatencyMs: h.calls > 0 ? Math.round(h.totalLatencyMs / h.calls) : 0,
+      lastError: h.lastError
     }));
   }
 
@@ -77,7 +125,7 @@ export class LazyMcpPool {
 
   private async connectInternal(server: McpServerRecord): Promise<ActiveHandle> {
     const client = new Client(
-      { name: "skill-palace-gateway", version: "0.1.0" },
+      { name: "skill-palace-gateway", version: "3.0.0" },
       { capabilities: {} }
     );
 
@@ -102,12 +150,26 @@ export class LazyMcpPool {
         stderr: "pipe"
       });
     } else if (server.transport.type === "sse") {
-      transport = new SSEClientTransport(new URL(server.transport.url));
+      const headers = server.transport.headers;
+      transport = headers && Object.keys(headers).length > 0
+        ? new SSEClientTransport(new URL(server.transport.url), {
+            requestInit: { headers },
+            eventSourceInit: {
+              fetch: (url, init) => fetch(url, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...headers } })
+            }
+          })
+        : new SSEClientTransport(new URL(server.transport.url));
     } else {
-      transport = new StreamableHTTPClientTransport(new URL(server.transport.url));
+      const headers = server.transport.headers;
+      transport = headers && Object.keys(headers).length > 0
+        ? new StreamableHTTPClientTransport(new URL(server.transport.url), {
+            requestInit: { headers }
+          })
+        : new StreamableHTTPClientTransport(new URL(server.transport.url));
     }
 
-    await client.connect(transport);
+    const connectTimeout = Math.min(30_000, server.callTimeoutMs ?? this.defaultCallTimeoutMs);
+    await withTimeout(client.connect(transport), connectTimeout, `Connect MCP "${server.id}"`);
 
     const idleTimeoutMs = server.idleTimeoutMs ?? this.defaultIdleTimeoutMs;
     const handle: ActiveHandle = {
@@ -116,7 +178,18 @@ export class LazyMcpPool {
       transport,
       connectedAt: Date.now(),
       lastUsedAt: Date.now(),
-      idleTimeoutMs
+      idleTimeoutMs,
+      calls: 0,
+      failures: 0,
+      totalLatencyMs: 0
+    };
+
+    // Evict crashed/closed handles immediately so the next request transparently reconnects
+    client.onclose = () => {
+      if (this.handles.get(server.id) === handle) {
+        this.handles.delete(server.id);
+        if (handle.idleTimer) clearTimeout(handle.idleTimer);
+      }
     };
 
     this.handles.set(server.id, handle);
@@ -125,25 +198,46 @@ export class LazyMcpPool {
   }
 
   async introspectTools(server: McpServerRecord): Promise<CachedMcpTool[]> {
-    const handle = await this.ensureConnected(server);
-    handle.lastUsedAt = Date.now();
-    this.scheduleIdleClose(handle);
+    const timeoutMs = server.callTimeoutMs ?? this.defaultCallTimeoutMs;
+    const execOnce = async (): Promise<CachedMcpTool[]> => {
+      const handle = await this.ensureConnected(server);
+      handle.lastUsedAt = Date.now();
+      this.scheduleIdleClose(handle);
+      const t0 = Date.now();
+      try {
+        const res = await withTimeout(handle.client.listTools(), timeoutMs, `listTools("${server.id}")`);
+        handle.calls += 1;
+        handle.totalLatencyMs += Date.now() - t0;
+        const rawTools = res.tools || [];
+        return rawTools.map((t) => {
+          const serialized = JSON.stringify({
+            name: t.name,
+            description: t.description || "",
+            inputSchema: t.inputSchema || {}
+          });
+          return {
+            name: t.name,
+            description: t.description || "",
+            inputSchema: (t.inputSchema || {}) as Record<string, unknown>,
+            estimatedTokens: estimateTokens(serialized)
+          };
+        });
+      } catch (err) {
+        handle.failures += 1;
+        handle.lastError = err instanceof Error ? err.message : String(err);
+        throw err;
+      }
+    };
 
-    const res = await handle.client.listTools();
-    const rawTools = res.tools || [];
-    return rawTools.map((t) => {
-      const serialized = JSON.stringify({
-        name: t.name,
-        description: t.description || "",
-        inputSchema: t.inputSchema || {}
-      });
-      return {
-        name: t.name,
-        description: t.description || "",
-        inputSchema: (t.inputSchema || {}) as Record<string, unknown>,
-        estimatedTokens: estimateTokens(serialized)
-      };
-    });
+    try {
+      return await execOnce();
+    } catch (err) {
+      if (isReconnectableError(err)) {
+        await this.closeServer(server.id);
+        return execOnce();
+      }
+      throw err;
+    }
   }
 
   async callTool(
@@ -151,14 +245,37 @@ export class LazyMcpPool {
     toolName: string,
     args: Record<string, unknown> = {}
   ): Promise<unknown> {
-    const handle = await this.ensureConnected(server);
-    handle.lastUsedAt = Date.now();
-    this.scheduleIdleClose(handle);
+    const timeoutMs = server.callTimeoutMs ?? this.defaultCallTimeoutMs;
+    const execOnce = async (): Promise<unknown> => {
+      const handle = await this.ensureConnected(server);
+      handle.lastUsedAt = Date.now();
+      this.scheduleIdleClose(handle);
+      const t0 = Date.now();
+      try {
+        const result = await withTimeout(
+          handle.client.callTool({ name: toolName, arguments: args }),
+          timeoutMs,
+          `callTool("${server.id}::${toolName}")`
+        );
+        handle.calls += 1;
+        handle.totalLatencyMs += Date.now() - t0;
+        return result;
+      } catch (err) {
+        handle.failures += 1;
+        handle.lastError = err instanceof Error ? err.message : String(err);
+        throw err;
+      }
+    };
 
-    return handle.client.callTool({
-      name: toolName,
-      arguments: args
-    });
+    try {
+      return await execOnce();
+    } catch (err) {
+      if (isReconnectableError(err)) {
+        await this.closeServer(server.id);
+        return execOnce();
+      }
+      throw err;
+    }
   }
 
   async closeServer(serverId: string): Promise<void> {

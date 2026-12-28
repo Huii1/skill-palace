@@ -1,3 +1,4 @@
+import { computeSubwordCosineScores, fuseReciprocalRanks } from "./hybrid-rank.js";
 import { buildSynonymMap, tokenizeBilingual } from "./search.js";
 import { resolveProjectIdentity } from "./memory-store.js";
 import type {
@@ -103,6 +104,16 @@ export function searchMemories(
     }
   }
 
+  const subwordScores = query
+    ? computeSubwordCosineScores(
+        query,
+        candidates.map((m) => ({
+          id: m.id,
+          text: `${m.title} ${m.tags.join(" ")} ${m.room || ""} ${m.content}`
+        }))
+      )
+    : new Map<string, number>();
+
   const hits: MemorySearchHit[] = [];
 
   for (const mem of candidates) {
@@ -158,7 +169,12 @@ export function searchMemories(
         }
       }
 
-      if (score <= 0) continue;
+      const semCos = subwordScores.get(mem.id) || 0;
+      if (score <= 0 && semCos < 0.16) continue;
+      if (semCos >= 0.16) {
+        score += semCos * 18;
+        if (matchedTerms.size === 0) matchedTerms.add(`~semantic(${Math.round(semCos * 100)}%)`);
+      }
 
       // Contextual relevance bonuses
       if (resolvedProj && mem.projectKey === resolvedProj) {
@@ -190,6 +206,25 @@ export function searchMemories(
       matchedTerms: Array.from(matchedTerms).slice(0, 8),
       promoteSuggested
     });
+  }
+
+  // Apply gentle RRF consensus boost between lexical+contextual score and subword semantic ranking
+  if (query && hits.length > 1) {
+    const lexRanked = [...hits].sort((a, b) => b.score - a.score).map((h) => h.memory.id);
+    const semRanked = Array.from(subwordScores.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([id]) => id);
+    const rrf = fuseReciprocalRanks(
+      [
+        { ids: lexRanked, weight: 1.0 },
+        { ids: semRanked, weight: 0.45 }
+      ],
+      60
+    );
+    for (const h of hits) {
+      const bonus = (rrf.get(h.memory.id) || 0) * 180;
+      h.score = Number((h.score + bonus).toFixed(2));
+    }
   }
 
   hits.sort((a, b) => b.score - a.score || b.memory.updatedAt.localeCompare(a.memory.updatedAt));

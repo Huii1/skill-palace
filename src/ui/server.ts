@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { getAllClientAdapters } from "../adapters/clients.js";
+import { buildPalaceKnowledgeGraph } from "../core/knowledge-graph.js";
 import {
   buildAssociativeLinks,
   computeMemoryHealth,
@@ -21,6 +22,7 @@ import {
 import { importLegacyMemories, syncMemoryRepo } from "../core/memory-sync.js";
 import { evolveFromGitHubRepo, scoutGitHubCapabilities } from "../core/scout.js";
 import { searchPalace } from "../core/search.js";
+import { auditPalaceSecurity } from "../core/security-audit.js";
 import {
   loadPalaceConfig,
   loadPalaceState,
@@ -28,10 +30,11 @@ import {
   recordRecallReview,
   savePalaceState
 } from "../core/store.js";
+import { computeAutoHotPocketRecommendations, loadTelemetry } from "../core/telemetry.js";
 import { computeTokenAudit } from "../core/token-audit.js";
 import type { MemoryKind, MemoryTier, PalaceArchitectureId, PalaceJourney } from "../core/types.js";
 import { listBackups, restoreBackup } from "../sync/backup.js";
-import { runPalaceDoctor } from "../sync/doctor.js";
+import { fixPalaceIssues, runPalaceDoctor } from "../sync/doctor.js";
 import {
   applyPalace,
   moveItemToRoom,
@@ -39,6 +42,7 @@ import {
   scanAllClients,
   setPinStatus
 } from "../sync/engine.js";
+import { runEcosystemUpdate } from "../sync/updater.js";
 import { renderPalaceUiHtml } from "./html.js";
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -283,6 +287,63 @@ export async function startPalaceUiServer(port = 4789): Promise<{
       if (req.method === "GET" && pathname === "/api/doctor") {
         const report = await runPalaceDoctor();
         sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/doctor/fix") {
+        const body = await readJsonBody(req);
+        const report = await fixPalaceIssues({ dryRun: body.dryRun === true });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/audit") {
+        const state = await loadPalaceState();
+        const report = await auditPalaceSecurity(state, { pin: false });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/audit/pin") {
+        const state = await loadPalaceState();
+        const report = await auditPalaceSecurity(state, { pin: true });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/updates") {
+        const report = await runEcosystemUpdate({ apply: false });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/updates/apply") {
+        const body = await readJsonBody(req);
+        const filterIds = Array.isArray(body.ids) ? body.ids.map(String) : undefined;
+        const report = await runEcosystemUpdate({ apply: true, filterIds });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/graph") {
+        const [state, memories] = await Promise.all([loadPalaceState(), loadAllMemories()]);
+        const room = url.searchParams.get("room") || undefined;
+        const graph = buildPalaceKnowledgeGraph(state, memories, {
+          room: room && room !== "all" ? room : undefined,
+          includeSuperseded: url.searchParams.get("history") !== "false"
+        });
+        sendJson(res, 200, graph);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/telemetry") {
+        const [state, usage, telemetry] = await Promise.all([
+          loadPalaceState(),
+          loadUsageMemory(),
+          loadTelemetry()
+        ]);
+        const recommendations = computeAutoHotPocketRecommendations(state, usage);
+        sendJson(res, 200, { telemetry, recommendations });
         return;
       }
 
@@ -534,7 +595,9 @@ export async function startPalaceUiServer(port = 4789): Promise<{
     server.listen(port, "127.0.0.1", () => resolveListen());
   });
 
-  const url = `http://127.0.0.1:${port}`;
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : port;
+  const url = `http://127.0.0.1:${actualPort}`;
   return {
     url,
     close: () =>
